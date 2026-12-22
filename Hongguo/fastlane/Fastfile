@@ -1,0 +1,19 @@
+require_relative "pgy_release"
+
+default_platform(:ios)
+
+platform :ios do
+  desc "重签并导出 MonkeyDev 构建产物，保留包名，不上传"
+  lane :resign_ipa do |options|
+    PgyRelease.new.sign_ipa(options[:ipa])
+  end
+
+  desc "重签 MonkeyDev 构建产物并上传蒲公英，发布成功后通知飞书"
+  lane :pgy do |options|
+    begin
+      PgyRelease.new.run(options)
+    rescue StandardError => e
+      UI.user_error!(e.message)
+    end
+  end
+end

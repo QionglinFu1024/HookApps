@@ -1,0 +1,26 @@
+{
+  "msg_type": "interactive",
+  "card": {
+    "header": {
+      "title": { "tag": "plain_text", "content": "{{app}} iOS 内测包发布成功" }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "应用：{{app}}\n版本：{{version}} ({{build}})\n签名：{{signing}}\n大小：{{size_mb}} MB\n更新时间：{{updated}}\n更新内容：\n{{notes}}\n下载地址：{{url}}"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [{
+          "tag": "button",
+          "text": { "tag": "plain_text", "content": "下载{{app}}" },
+          "type": "primary",
+          "url": "{{url}}"
+        }]
+      }
+    ]
+  }
+}

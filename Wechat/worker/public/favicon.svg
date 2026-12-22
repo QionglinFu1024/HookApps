@@ -1,0 +1,29 @@
+<svg viewBox="0 0 320 320" fill="none" xmlns="http://www.w3.org/2000/svg"><defs>
+    <linearGradient id="aurora-body" x1="37" y1="165" x2="280" y2="137" gradientUnits="userSpaceOnUse"><stop stop-color="#38C6F3"/><stop offset=".27" stop-color="#4D8BFC"/><stop offset=".58" stop-color="#8770FF"/><stop offset="1" stop-color="#B53DF4"/></linearGradient>
+    <radialGradient id="aurora-crown" cx=".67" cy=".19" r=".73"><stop stop-color="#D5A4FF" stop-opacity=".95"/><stop offset=".48" stop-color="#AE8AFF" stop-opacity=".45"/><stop offset="1" stop-color="#A58BFF" stop-opacity="0"/></radialGradient>
+    <linearGradient id="aurora-lower" x1="105" y1="204" x2="251" y2="250" gradientUnits="userSpaceOnUse"><stop stop-color="#3D9DFC" stop-opacity=".02"/><stop offset=".45" stop-color="#5342F9" stop-opacity=".65"/><stop offset="1" stop-color="#8E28F7" stop-opacity=".85"/></linearGradient>
+    <linearGradient id="aurora-fold" x1="177" y1="144" x2="200" y2="180" gradientUnits="userSpaceOnUse"><stop stop-color="#F2BEFF" stop-opacity="0"/><stop offset=".52" stop-color="#F1BCFF" stop-opacity=".55"/><stop offset="1" stop-color="#C78EFF" stop-opacity="0"/></linearGradient>
+    <radialGradient id="aurora-ice"><stop stop-color="#9CEFF7" stop-opacity=".95"/><stop offset=".5" stop-color="#69D1FB" stop-opacity=".5"/><stop offset="1" stop-color="#63C4FF" stop-opacity="0"/></radialGradient>
+    <radialGradient id="aurora-pearl"><stop stop-color="#B8C1FF" stop-opacity=".8"/><stop offset=".5" stop-color="#91B6FF" stop-opacity=".45"/><stop offset="1" stop-color="#929AFF" stop-opacity="0"/></radialGradient>
+    <radialGradient id="aurora-violet"><stop stop-color="#C578FF" stop-opacity=".65"/><stop offset="1" stop-color="#B45BFC" stop-opacity="0"/></radialGradient>
+    <radialGradient id="aurora-volume" cx=".38" cy=".32" r=".72"><stop offset=".48" stop-color="#342E99" stop-opacity="0"/><stop offset=".8" stop-color="#3A24BA" stop-opacity=".12"/><stop offset="1" stop-color="#24186D" stop-opacity=".6"/></radialGradient>
+    <radialGradient id="aurora-light"><stop stop-color="#E4E6FF" stop-opacity=".24"/><stop offset=".55" stop-color="#CCD8FF" stop-opacity=".1"/><stop offset="1" stop-color="#BDD5FF" stop-opacity="0"/></radialGradient>
+    <filter id="aurora-edge" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="1.6"/></filter>
+    <filter id="aurora-blend" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="9"/></filter>
+    <filter id="aurora-crease" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.6"/></filter>
+    <clipPath id="aurora-clip"><circle cx="160" cy="154" r="126"/></clipPath>
+    </defs>
+    <g filter="url(#aurora-edge)"><g clip-path="url(#aurora-clip)">
+      <circle cx="160" cy="154" r="126" fill="url(#aurora-body)"/>
+      <g class="orb-surface">
+      <circle cx="160" cy="154" r="126" fill="url(#aurora-crown)"/>
+      <path d="M24 212C79 224 130 210 175 181C219 152 247 119 288 99L304 284L39 303Z" fill="url(#aurora-lower)" filter="url(#aurora-crease)"/>
+      <path d="M43 214C108 225 163 184 204 157C235 135 256 114 282 102" stroke="url(#aurora-fold)" stroke-width="23" stroke-linecap="round" filter="url(#aurora-blend)"/>
+      <ellipse cx="71" cy="214" rx="78" ry="98" transform="rotate(-32 71 214)" fill="url(#aurora-ice)"/>
+      <ellipse cx="156" cy="236" rx="96" ry="38" transform="rotate(-24 156 236)" fill="url(#aurora-pearl)" filter="url(#aurora-blend)"/>
+      <ellipse cx="263" cy="191" rx="40" ry="91" transform="rotate(20 263 191)" fill="url(#aurora-violet)"/>
+      <ellipse cx="37" cy="161" rx="15" ry="96" fill="url(#aurora-ice)" filter="url(#aurora-blend)"/>
+      </g>
+      <circle cx="160" cy="154" r="126" fill="url(#aurora-volume)"/>
+      <ellipse class="orb-light" cx="123" cy="94" rx="111" ry="97" fill="url(#aurora-light)"/>
+    </g></g></svg>

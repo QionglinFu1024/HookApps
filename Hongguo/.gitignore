@@ -1,0 +1,16 @@
+/fastlane/.env*
+!/fastlane/.env.example
+/fastlane/report.xml
+/fastlane/README.md
+/fastlane/receipts/
+
+/output/signed/
+*.mobileprovision
+
+*.ipa
+build/
+
+# 本机归档的插件和依赖
+/inputs/plugins/**/*.dylib
+/inputs/dependencies/**/*.dylib
+/inputs/dependencies/**/*.framework/

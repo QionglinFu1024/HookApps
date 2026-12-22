@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <title>本地工作台 · WeChatPro</title>
+    <link rel="stylesheet" href="/static/app.css" />
+    <link rel="stylesheet" href="/static/workbench.css" />
+    <link rel="stylesheet" href="/static/tasks.css" />
+    <link rel="stylesheet" href="/static/field.css" />
+    <script type="module" src="/static/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span
+        ><strong>WeChat<span>Pro</span></strong>
+      </div>
+      <span class="site-name">本地构建管理</span>
+      <span class="host"><i></i><span id="host-name">127.0.0.1</span></span>
+    </header>
+    <div class="shell">
+      <aside class="sidebar">
+        <nav id="nav" aria-label="管理导航"></nav>
+        <div class="side-bottom">
+          <i class="status-dot"></i><span>本地工作区</span>
+        </div>
+      </aside>
+      <main>
+        <div id="catalog-page">
+          <div class="page-head">
+            <div>
+              <p class="breadcrumb" id="crumb"></p>
+              <h1 id="heading">工作台</h1>
+            </div>
+            <div class="actions">
+              <button id="scan" disabled>
+                <span aria-hidden="true">↻</span> 重新扫描</button
+              ><button class="primary" id="import" disabled>
+                <span aria-hidden="true">＋</span> 导入文件
+              </button>
+            </div>
+          </div>
+          <div id="feedback" role="status" hidden></div>
+          <section
+            class="overview"
+            id="overview"
+            aria-label="资产分类统计"
+          ></section>
+          <div id="scan-info"></div>
+          <section
+            id="managed-products"
+            class="task-wrapper"
+            hidden
+            aria-label="受管构建产物"
+          ></section>
+          <section class="inventory">
+            <div class="section-bar">
+              <div class="section-heading">
+                <h2 id="list-heading">资产索引</h2>
+                <span id="list-count"></span>
+              </div>
+              <div class="filters">
+                <label class="search"
+                  ><span aria-hidden="true">⌕</span
+                  ><input
+                    id="search"
+                    type="search"
+                    placeholder="搜索名称、文件或标识"
+                    aria-label="搜索资产"
+                /></label>
+                <select
+                  id="category-filter"
+                  aria-label="筛选底包分类"
+                  hidden
+                ></select>
+                <select
+                  id="source-filter"
+                  aria-label="筛选文件来源"
+                  hidden
+                ></select>
+                <select id="trust-filter" aria-label="筛选可信状态">
+                  <option value="">全部状态</option>
+                  <option>待验证</option>
+                  <option>人工确认</option>
+                  <option>不可信</option>
+                  <option>解析异常</option>
+                  <option>文件缺失</option>
+                </select>
+              </div>
+            </div>
+            <div class="work-area">
+              <div class="table-scroll" id="table-area" aria-live="off"></div>
+              <aside
+                class="inspector"
+                id="inspector"
+                aria-label="资产检查器"
+                hidden
+              ></aside>
+            </div>
+          </section>
+        </div>
+        <section id="build-page" hidden aria-labelledby="build-title">
+          <header class="build-heading">
+            <div>
+              <p class="breadcrumb">本地工作区 / 工作空间</p>
+              <h1 id="build-title" tabindex="-1">构建工作台</h1>
+            </div>
+            <span class="wb-mode">本机构建与签名</span>
+          </header>
+          <p id="wb-message" role="status" hidden></p>
+          <div id="wb-content" hidden>
+            <div class="plan-toolbar">
+              <label class="plan-loader"
+                ><span>构建方案</span
+                ><select
+                  id="wb-presets"
+                  aria-label="载入模板、已保存方案或历史配置"
+                ></select
+              ></label>
+              <button type="button" id="wb-load">载入</button>
+              <span class="plan-active" id="wb-plan-state"></span>
+              <div class="plan-tools">
+                <button type="button" id="wb-save">保存方案</button
+                ><button type="button" id="wb-copy">另存副本</button>
+              </div>
+            </div>
+            <nav class="wb-jump" aria-label="工作台分区跳转">
+              <button type="button" data-jump="wb-assets-title">资产</button>
+              <button type="button" data-jump="wb-config-title">配置</button>
+              <button type="button" data-jump="wb-check-title">
+                检查 <span id="wb-jump-block"></span>
+              </button>
+              <button type="button" data-jump="build-title">↑ 顶部</button>
+            </nav>
+            <div class="build-grid">
+              <section
+                class="build-panel assets-panel"
+                aria-labelledby="wb-assets-title"
+              >
+                <header class="panel-title">
+                  <h2 id="wb-assets-title" tabindex="-1">输入资产</h2>
+                  <span id="wb-asset-count"></span>
+                </header>
+                <div
+                  id="wb-asset-tabs"
+                  class="wb-tabs"
+                  role="group"
+                  aria-label="选择资产类型"
+                ></div>
+                <div class="asset-find">
+                  <input
+                    type="search"
+                    id="wb-search"
+                    aria-label="搜索输入资产"
+                    placeholder="搜索文件、版本或标识"
+                  />
+                </div>
+                <div id="wb-assets"></div>
+                <div id="wb-input-detail" class="input-detail"></div>
+              </section>
+              <section
+                class="build-panel config-panel"
+                aria-labelledby="wb-config-title"
+              >
+                <header class="panel-title">
+                  <h2 id="wb-config-title" tabindex="-1">构建配置</h2>
+                  <span id="wb-draft-status"></span>
+                </header>
+                <div id="wb-selected" class="selected-assets"></div>
+                <div class="config-section">
+                  <h3>应用与输出</h3>
+                  <label class="wb-field"
+                    >应用名称<input
+                      id="wb-app_name"
+                      type="text"
+                      autocomplete="off"
+                  /></label>
+                  <label class="wb-field"
+                    >Bundle ID<input
+                      id="wb-bundle_id"
+                      class="mono"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                  /></label>
+                  <label class="wb-field"
+                    >输出文件名<input
+                      id="wb-output"
+                      class="mono"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="输入 .ipa 文件名"
+                  /></label>
+                </div>
+                <div class="config-section">
+                  <h3>插件集成</h3>
+                  <label class="wb-field">构建方式<select id="wb-plugin_mode">
+                    <option value="independent">独立构建</option>
+                    <option value="historical">历史主程序兼容（单插件）</option>
+                  </select></label>
+                  <p id="wb-build-support" class="component-note" aria-live="polite"></p>
+                  <details id="wb-adapters"><summary>各插件适配条件</summary>
+                    <div id="wb-adapter-list"></div>
+                  </details>
+                </div>
+                <div class="config-section">
+                  <h3>签名与权限</h3>
+                  <label class="wb-field"
+                    >本地签名配置<select id="wb-profile"></select
+                  ></label>
+                  <div class="profile-line" id="wb-profile-info"></div>
+                  <label class="wb-toggle"
+                    ><input id="wb-apns" type="checkbox" />要求 APNs 权限</label
+                  >
+                  <label class="wb-toggle"
+                    ><input id="wb-groups" type="checkbox" />要求 App Groups
+                    权限</label
+                  >
+                </div>
+                <div class="config-section">
+                  <h3>Extension 与 Watch</h3>
+                  <label class="wb-field"
+                    >Extension 策略<select id="wb-extensions">
+                      <option value="remove">移除全部主应用扩展</option>
+                      <option value="keep">要求保留全部主应用扩展</option>
+                      <option value="select">指定保留的扩展</option>
+                    </select></label
+                  >
+                  <div id="wb-components"></div>
+                  <label class="wb-field"
+                    >Watch 策略<select id="wb-watch">
+                      <option value="remove">移除 Watch 组件</option>
+                      <option value="keep">要求保留 Watch 组件</option>
+                    </select></label
+                  >
+                </div>
+              </section>
+              <section
+                class="build-panel checks-panel"
+                aria-labelledby="wb-check-title"
+              >
+                <header class="panel-title">
+                  <h2 id="wb-check-title" tabindex="-1">检查器</h2>
+                  <span id="wb-live-state" aria-live="polite"></span>
+                </header>
+                <div id="wb-check-summary" class="check-summary"></div>
+                <div class="dry-actions">
+                  <div class="build-command-row">
+                    <button id="wb-check" type="button">运行 Dry Run</button>
+                    <button
+                      id="wb-start"
+                      class="primary"
+                      type="button"
+                      disabled
+                    >
+                      开始构建
+                    </button>
+                  </div>
+                  <div id="wb-formal" role="status"></div>
+                </div>
+                <section class="wb-field-history" aria-label="真机兼容性">
+                  <h3>真机兼容性</h3>
+                  <div id="wb-test-history" class="field-history"></div>
+                </section>
+                <div id="wb-recommendations"></div>
+                <div id="wb-issues"></div>
+                <details id="wb-preview" class="operation-preview">
+                  <summary>预计操作 <span id="wb-ops-count"></span></summary>
+                  <ol id="wb-operations"></ol>
+                </details>
+              </section>
+            </div>
+          </div>
+          <section
+            id="inline-job"
+            class="task-wrapper"
+            hidden
+            aria-label="本次构建任务"
+          ></section>
+          <dialog id="work-dialog" aria-labelledby="work-dialog-title">
+            <div id="work-dialog-body"></div>
+          </dialog>
+        </section>
+        <section
+          id="task-page"
+          hidden
+          aria-label="构建任务与产物详情"
+        ></section>
+      </main>
+    </div>
+    <div id="drawer-backdrop" hidden aria-hidden="true"></div>
+    <dialog id="dialog"><div id="dialog-content"></div></dialog>
+    <dialog id="task-dialog" aria-labelledby="task-dialog-title"></dialog>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

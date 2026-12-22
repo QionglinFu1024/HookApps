@@ -1,0 +1,16 @@
+{
+  "variant": "黄白加美琴",
+  "source": {
+    "id": "8.0.81-123",
+    "path": "inputs/ipa/8.0.81-123/网络_8.0.81.ipa",
+    "sha256": "<原包完整摘要>"
+  },
+  "bundle_id": "<目标包名>",
+  "plugins": [
+    {"name": "黄白助手", "version": "2.2-1", "path": "inputs/plugins/黄白助手/2.2-1/无根/黄白助手2.2-1_无根.deb", "sha256": "<完整摘要>"},
+    {"name": "MikotoHelper", "version": "V10", "path": "inputs/plugins/MikotoHelper/V10/无根/MikotoHelper_体验版V10_无根.deb", "sha256": "<完整摘要>"}
+  ],
+  "dependencies": [],
+  "features": [],
+  "acceptance": "待验收"
+}

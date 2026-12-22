@@ -1,0 +1,24 @@
+.DS_Store
+build/
+DerivedData/
+LatestBuild
+Build bluedXHook_*.txt
+*.ipa
+xcuserdata/
+*.xcuserstate
+
+# Local Telegram credentials (not committed)
+bluedXHookDylib/Logos/BearTelegramLocalConfig.h
+
+# Python bytecode from docs/reverse/YuJianProCore/tools
+__pycache__/
+*.pyc
+
+# Built-in log-upload credential (not committed)
+bluedXHookDylib/Diagnostics/BXUploadSecret.local.h
+
+# Local archive files and links into build/adhoc
+/inputs/ipa/
+/output/signed/
+/output/receipts/
+/work/

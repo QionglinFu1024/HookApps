@@ -1,0 +1,29 @@
+{
+  "source": {
+    "path": "inputs/ipa/网络_8.0.81.ipa",
+    "sha256": "85e60727945fe783a179a7d554c74930cbe9ea8cb62351b1d0457e5e9e3d3b1d"
+  },
+  "projects": [
+    {
+      "name": "熊叔助手",
+      "project": "projects/熊叔1_黄白/wechatpro/WechatPro1.xcodeproj",
+      "bundle_id": "bear.WechatPro3.com",
+      "plugins": [
+        "projects/熊叔1_黄白/plugins/HBWechatHelper.dylib",
+        "projects/熊叔1_黄白/plugins/libsubstrate.dylib"
+      ],
+      "status": "保留二开源码"
+    },
+    {
+      "name": "黄白美琴",
+      "project": "projects/熊叔2_黄白美琴/wechatpro/WechatPro2.xcodeproj",
+      "bundle_id": "bear.WechatPro6.com",
+      "plugins": [
+        "projects/熊叔2_黄白美琴/plugins/HBWechatHelper.dylib",
+        "projects/熊叔2_黄白美琴/plugins/MikotoHelper.dylib",
+        "projects/熊叔2_黄白美琴/plugins/libsubstrate.dylib"
+      ],
+      "status": "待真机验收"
+    }
+  ]
+}

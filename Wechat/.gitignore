@@ -1,0 +1,31 @@
+# Local credentials and deployment state
+.secrets/
+.env
+.env.*
+!.env.example
+.dev.vars*
+cloudflare配置.md
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.ipa
+# Build / tool output
+.releases/
+.venv/
+node_modules/
+.wrangler/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+.playwright-cli/
+
+# Local build catalog, managed binaries and machine-specific evidence
+/library/
+/workspace/
+*.deb
+*.dylib
+
+
+/.archive/

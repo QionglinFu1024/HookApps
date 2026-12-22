@@ -1,0 +1,377 @@
+// 两个插件一起装时的只读诊断（2026-12-17 用过，黄白助手 2.2-1 + 美琴 1.3.6，WechatPro6）。
+// 用法：把这份文件拷成目标工程的 wechatpro/wechatproDylib/wechatproDylib.m（先确认原来那份和 aaatestTemp 的逐字节相同），
+//       先用 docs/真机测试工程说明.md「踩过的坑」第 18 条的 clang -fsyntax-only 查一遍，再构建、装机、带控制台启动 85 秒：
+//         perl -e 'alarm shift; exec @ARGV' 85 xcrun devicectl device process launch --console --terminate-existing --device <UDID> <包名> > console.log 2>&1
+//       然后 tools/device/twoplugin_console_summary.py console.log 看整理结果。用完把 wechatproDylib.m 换回 aaatestTemp 的那份并重建。
+// 它代替 MDLoadPass(0)：按同样的顺序逐个加载插件，每加载一个前后各扫一遍全部类的方法表，启动后第 10、40 秒再各扫一次。
+// 只读，不改任何东西；输出以 "[MonkeyDev] cmp" 开头。
+// 注意：扫描不能慢。第一版给每个方法拼字符串，一次扫描 4–5 秒，构造函数总共占 19 秒，启动被看门狗杀掉
+//       （0x8BADF00D，process-launch watchdog，20 秒上限）。这一版只做指针比较和哈希表，一次 0.5–1.5 秒。
+//       要查别的插件组合，改 MDCmpRanges 里的两个文件名和标签，以及 MDCmpRun 里的加载顺序。
+
+#import "wechatproDylib.h"
+#import <UIKit/UIKit.h>
+#import <CaptainHook/CaptainHook.h>
+
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <string.h>
+#import <dirent.h>
+#import <stdlib.h>
+#import <objc/runtime.h>
+#import <dispatch/dispatch.h>
+
+// 自动加载 App 包内 Frameworks/ 下的全部 dylib（本工程自己的除外）。
+// 名字以 libsubstrate 开头的运行库先加载。与主程序加载命令一致使用延迟绑定，失败不崩，原因打印到控制台。
+static char gPath[4096];
+static size_t gBase;
+
+static void MDOpenFrameworksDir(void) {
+    uint32_t size = 0;
+    _NSGetExecutablePath(NULL, &size);
+    char exe[size + 1];
+    if (_NSGetExecutablePath(exe, &size) != 0) return;
+    char *slash = strrchr(exe, '/');
+    if (!slash) return;
+    *slash = '\0';
+    int written = snprintf(gPath, sizeof(gPath), "%s/Frameworks/", exe);
+    if (written > 0 && (size_t)written < sizeof(gPath)) gBase = (size_t)written;
+}
+
+static int MDCompare(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int MDLoadPass(int substrateOnly) {
+    if (!gBase) return 0;
+    gPath[gBase] = '\0';  // 上一轮会把文件名接在路径末尾，这里恢复成目录路径。
+    DIR *dir = opendir(gPath);
+    if (!dir) return 0;
+    const char *names[64];
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL && count < 64) {
+        const char *name = entry->d_name;
+        size_t length = strlen(name);
+        if (length < 7 || strcmp(name + length - 6, ".dylib") || !strcmp(name, "libwechatproDylib.dylib")) continue;
+        if ((!strncmp(name, "libsubstrate", 12)) != substrateOnly) continue;
+        names[count++] = strdup(name);
+    }
+    closedir(dir);
+    qsort(names, count, sizeof(names[0]), MDCompare);
+    for (int i = 0; i < count; i++) {
+        snprintf(gPath + gBase, sizeof(gPath) - gBase, "%s", names[i]);
+        void *handle = dlopen(gPath, RTLD_LAZY | RTLD_GLOBAL);
+        NSLog(@"[MonkeyDev] dlopen %s => %p %s", names[i], handle, handle ? "loaded" : dlerror());
+        free((void *)names[i]);
+    }
+    return count;
+}
+
+// ===================== 临时只读诊断（快速版，用完删除）=====================
+// 目的：黄白和美琴一起装时，分别列出各自接管了哪些类的哪些方法，并求交集。
+// 做法：按 MDLoadPass 的顺序逐个加载（libsubstrate → HBWechatHelper → MikotoHelper），
+// 每加载一个插件前后各扫一遍全部类的方法表。判断依据是方法实现落在哪个插件 dylib 的地址范围内。
+// 扫描里只做指针比较和哈希表操作，不给每个方法拼字符串（第一版给每个方法拼字符串，一次扫描 4–5 秒，
+// 把启动拖过了看门狗的 20 秒上限）。只读，不改任何东西。输出以 "[MonkeyDev] cmp" 开头。
+typedef struct { uintptr_t a, b; } MDPair;
+typedef struct { MDPair *slots; NSUInteger mask, count; } MDSet;
+
+static uint64_t MDMix(uintptr_t a, uintptr_t b) {
+    uint64_t h = (uint64_t)a * 0x9E3779B97F4A7C15ULL;
+    h ^= (uint64_t)b + 0x9E3779B97F4A7C15ULL + ((uint64_t)b << 6) + ((uint64_t)b >> 2);
+    h ^= h >> 31; h *= 0xBF58476D1CE4E5B9ULL; h ^= h >> 29;
+    return h;
+}
+
+static void MDSetAdd(MDSet *s, uintptr_t a, uintptr_t b) {
+    if ((s->count + 1) * 10 > (s->mask + 1) * 7) {
+        NSUInteger cap = 1024;
+        while (cap < (s->count + 1) * 2 + 16) cap <<= 1;
+        MDPair *slots = calloc(cap, sizeof(MDPair));
+        for (NSUInteger i = 0; s->slots && i <= s->mask; i++) {
+            MDPair p = s->slots[i];
+            if (!p.a && !p.b) continue;
+            NSUInteger j = (NSUInteger)MDMix(p.a, p.b) & (cap - 1);
+            while (slots[j].a || slots[j].b) j = (j + 1) & (cap - 1);
+            slots[j] = p;
+        }
+        free(s->slots);
+        s->slots = slots;
+        s->mask = cap - 1;
+    }
+    NSUInteger j = (NSUInteger)MDMix(a, b) & s->mask;
+    while (s->slots[j].a || s->slots[j].b) {
+        if (s->slots[j].a == a && s->slots[j].b == b) return;
+        j = (j + 1) & s->mask;
+    }
+    s->slots[j].a = a;
+    s->slots[j].b = b;
+    s->count++;
+}
+
+static BOOL MDSetHas(MDSet *s, uintptr_t a, uintptr_t b) {
+    if (!s->slots) return NO;
+    NSUInteger j = (NSUInteger)MDMix(a, b) & s->mask;
+    while (s->slots[j].a || s->slots[j].b) {
+        if (s->slots[j].a == a && s->slots[j].b == b) return YES;
+        j = (j + 1) & s->mask;
+    }
+    return NO;
+}
+
+static void MDSetFree(MDSet *s) {
+    free(s->slots);
+    s->slots = NULL;
+    s->mask = 0;
+    s->count = 0;
+}
+
+static NSArray<NSNumber *> *gLow, *gHigh;
+static NSArray<NSString *> *gLabels;
+static NSArray<NSValue *> *gHeaders;
+static MDSet gC0, gC1, gC2;
+static NSMutableDictionary<NSNumber *, NSString *> *gImpKeys;   // 加载完成那一刻，各插件钩子函数的地址 → 方法
+
+static void MDCmpRanges(void) {
+    NSMutableArray *low = [NSMutableArray array], *high = [NSMutableArray array], *labels = [NSMutableArray array], *headers = [NSMutableArray array];
+    uint32_t images = _dyld_image_count();
+    for (uint32_t i = 0; i < images; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        NSString *last = [@(name) lastPathComponent];
+        NSString *label = nil;
+        if ([last isEqualToString:@"HBWechatHelper.dylib"]) label = @"HB";
+        else if ([last isEqualToString:@"MikotoHelper.dylib"]) label = @"MK";
+        else continue;
+        const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!header || header->magic != MH_MAGIC_64) continue;
+        uintptr_t lo = UINTPTR_MAX, hi = 0;
+        const uint8_t *cursor = (const uint8_t *)header + sizeof(struct mach_header_64);
+        for (uint32_t c = 0; c < header->ncmds; c++) {
+            const struct load_command *command = (const struct load_command *)cursor;
+            if (command->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+                if (segment->initprot && segment->vmsize) {
+                    uintptr_t start = (uintptr_t)header + segment->vmaddr;
+                    if (start < lo) lo = start;
+                    if (start + segment->vmsize > hi) hi = start + segment->vmsize;
+                }
+            }
+            cursor += command->cmdsize;
+        }
+        if (lo >= hi) continue;
+        [low addObject:@(lo)];
+        [high addObject:@(hi)];
+        [labels addObject:label];
+        [headers addObject:[NSValue valueWithPointer:header]];
+    }
+    gLow = low;
+    gHigh = high;
+    gLabels = labels;
+    gHeaders = headers;
+}
+
+static NSString *MDCmpOwner(uintptr_t imp) {
+    for (NSUInteger p = 0; p < gLabels.count; p++) {
+        if (imp >= gLow[p].unsignedLongValue && imp < gHigh[p].unsignedLongValue) return gLabels[p];
+    }
+    return nil;
+}
+
+// 遍历全部类（含元类）的方法，返回「实现落在插件里的方法」：key（"+/- 类 选择子"）→ 插件标签。
+// methods：把这次看到的全部 (类, 选择子) 记进去（可传 NULL）。
+// classes：把这次看到的全部类记进去（可传 NULL）。
+// prevMethods / prevClasses：上一轮的集合，用来区分 HOOK（替换了原有的方法）、ADD（给原有的类加了新方法）、OWN（插件自己新建的类上的方法）。
+// prevFound：上一轮的返回值，用来算交集。
+// logLines：YES 时每个类输出一行明细。
+static NSDictionary<NSString *, NSString *> *MDCmpScan(NSString *tag, MDSet *methods, MDSet *classes, MDSet *prevMethods, MDSet *prevClasses, NSDictionary *prevFound, BOOL logLines) {
+    NSMutableDictionary<NSString *, NSString *> *found = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSNumber *> *stats = [NSMutableDictionary dictionary];
+    NSUInteger overlap = 0;
+    NSDate *started = [NSDate date];
+    unsigned int classCount = 0;
+    Class *list = objc_copyClassList(&classCount);
+    for (unsigned int i = 0; i < classCount; i++) {
+        Class cls = list[i];
+        uintptr_t cp = (uintptr_t)cls;
+        BOOL old = prevClasses ? MDSetHas(prevClasses, cp, 0) : YES;
+        if (classes) MDSetAdd(classes, cp, 0);
+        NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *groups = nil;
+        for (int meta = 0; meta < 2; meta++) {
+            unsigned int n = 0;
+            Method *ms = class_copyMethodList(meta ? object_getClass(cls) : cls, &n);
+            if (!ms) continue;
+            uintptr_t keyA = cp | (uintptr_t)meta;
+            for (unsigned int m = 0; m < n; m++) {
+                SEL sel = method_getName(ms[m]);
+                uintptr_t selAddr = (uintptr_t)(const void *)sel;
+                uintptr_t imp = (uintptr_t)method_getImplementation(ms[m]);
+                if (methods) MDSetAdd(methods, keyA, selAddr);
+                NSString *owner = gLabels.count ? MDCmpOwner(imp) : nil;
+                if (!owner) continue;
+                BOOL existed = prevMethods ? MDSetHas(prevMethods, keyA, selAddr) : YES;
+                NSString *kind = !old ? @"OWN" : (existed ? @"HOOK" : @"ADD");
+                NSString *selName = NSStringFromSelector(sel);
+                NSString *className = NSStringFromClass(cls);
+                NSString *key = [NSString stringWithFormat:@"%c %@ %@", meta ? '+' : '-', className, selName];
+                found[key] = old ? owner : [owner stringByAppendingString:@"/own"];
+                if (gImpKeys) gImpKeys[@(imp)] = key;
+                NSString *gk = [NSString stringWithFormat:@"%@ %@ %d", owner, kind, meta];
+                stats[gk] = @(stats[gk].unsignedIntegerValue + 1);
+                if (logLines) {
+                    if (!groups) groups = [NSMutableDictionary dictionary];
+                    if (!groups[gk]) groups[gk] = [NSMutableArray array];
+                    [groups[gk] addObject:selName];
+                }
+                if (prevFound && old && [owner isEqualToString:@"MK"] && [prevFound[key] isEqualToString:@"HB"]) {
+                    overlap++;
+                    NSLog(@"[MonkeyDev] cmp OVERLAP %@", key);
+                }
+                const char *c = sel_getName(sel);
+                if (c[0] == 'w' && c[1] == 'c' && c[2] == '_') stats[@"WC"] = @(stats[@"WC"].unsignedIntegerValue + 1);
+            }
+            free(ms);
+        }
+        for (NSString *gk in groups) {
+            NSArray<NSString *> *parts = [gk componentsSeparatedByString:@" "];
+            NSLog(@"[MonkeyDev] cmp %@ %@ %@ %@%@ %@", tag, parts[0], parts[1], [parts[2] intValue] ? @"+" : @"-", NSStringFromClass(cls), [groups[gk] componentsJoinedByString:@" "]);
+        }
+    }
+    free(list);
+    NSLog(@"[MonkeyDev] cmp %@ summary classes=%u hooked=%lu overlap=%lu elapsed=%.2f stats=%@", tag, classCount, (unsigned long)found.count, (unsigned long)overlap, -[started timeIntervalSinceNow], stats);
+    return found;
+}
+
+
+// 只读：数一个插件的数据段里指向另一个插件代码的指针，并反查它们是不是对方钩子函数的地址。
+// 用来看「后挂的钩子有没有把先挂的那一层存成原方法」（存了就是链式保留，没存就是盖掉）。
+static void MDCmpPointers(NSString *tag) {
+    if (gLabels.count < 2) return;
+    for (int from = 0; from < 2; from++) {
+        int to = 1 - from;
+        const struct mach_header_64 *header = (const struct mach_header_64 *)gHeaders[from].pointerValue;
+        if (!header) continue;
+        uintptr_t lo = gLow[to].unsignedLongValue, hi = gHigh[to].unsignedLongValue;
+        NSUInteger total = 0, named = 0;
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        const uint8_t *cursor = (const uint8_t *)header + sizeof(struct mach_header_64);
+        for (uint32_t c = 0; c < header->ncmds; c++) {
+            const struct load_command *command = (const struct load_command *)cursor;
+            if (command->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+                if (segment->initprot && strcmp(segment->segname, "__TEXT") && strcmp(segment->segname, "__LINKEDIT")) {
+                    const uintptr_t *words = (const uintptr_t *)((const uint8_t *)header + segment->vmaddr);
+                    NSUInteger n = (NSUInteger)(segment->vmsize / sizeof(uintptr_t));
+                    for (NSUInteger i = 0; i < n; i++) {
+                        uintptr_t v = words[i];
+                        if (v < lo || v >= hi) continue;
+                        total++;
+                        NSString *key = gImpKeys[@(v)];
+                        if (key && ![seen containsObject:key]) {
+                            [seen addObject:key];
+                            named++;
+                            NSLog(@"[MonkeyDev] cmp PTR %@ %@-data -> %@ %@", tag, gLabels[from], gLabels[to], key);
+                        }
+                    }
+                }
+            }
+            cursor += command->cmdsize;
+        }
+        NSLog(@"[MonkeyDev] cmp PTR %@ %@-data -> %@ total=%lu knownHookImps=%lu", tag, gLabels[from], gLabels[to], (unsigned long)total, (unsigned long)named);
+    }
+}
+
+static void MDCmpLoadOne(const char *name) {
+    if (!gBase) return;
+    gPath[gBase] = '\0';
+    snprintf(gPath + gBase, sizeof(gPath) - gBase, "%s", name);
+    void *handle = dlopen(gPath, RTLD_LAZY | RTLD_GLOBAL);
+    NSLog(@"[MonkeyDev] dlopen %s => %p %s", name, handle, handle ? "loaded" : dlerror());
+}
+
+static NSDictionary<NSString *, NSString *> *gCmpPrev;
+static NSDate *gCmpStart;
+
+static void MDCmpRescan(NSString *tag) {
+    NSDate *started = [NSDate date];
+    NSDictionary *now = MDCmpScan(tag, NULL, NULL, NULL, &gC0, NULL, NO);
+    MDCmpPointers(tag);
+    NSUInteger added = 0, changed = 0, gone = 0;
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSString *key in now) {
+        if ([now[key] hasSuffix:@"/own"]) continue;   // 插件自己新建的类不算
+        NSString *before = gCmpPrev[key];
+        if (!before) {
+            added++;
+            [lines addObject:[NSString stringWithFormat:@"NEW %@ %@", now[key], key]];
+        } else if (![before isEqualToString:now[key]]) {
+            changed++;
+            [lines addObject:[NSString stringWithFormat:@"CHANGED %@->%@ %@", before, now[key], key]];
+        }
+    }
+    for (NSString *key in gCmpPrev) {
+        if ([gCmpPrev[key] hasSuffix:@"/own"]) continue;
+        if (!now[key]) {
+            gone++;
+            [lines addObject:[NSString stringWithFormat:@"GONE %@ %@", gCmpPrev[key], key]];
+        }
+    }
+    NSLog(@"[MonkeyDev] cmp %@ delta added=%lu changed=%lu gone=%lu total=%lu elapsed=%.2f", tag, (unsigned long)added, (unsigned long)changed, (unsigned long)gone, (unsigned long)now.count, -[started timeIntervalSinceNow]);
+    for (NSString *line in lines) NSLog(@"[MonkeyDev] cmp %@ %@", tag, line);
+    gCmpPrev = now;
+}
+
+static void MDCmpRun(void) {
+    gCmpStart = [NSDate date];
+    MDSet m0 = {0}, m1 = {0}, m2 = {0};
+    gC0 = (MDSet){0};
+    gC1 = (MDSet){0};
+    gC2 = (MDSet){0};
+    gImpKeys = [NSMutableDictionary dictionary];
+    MDCmpScan(@"before", &m0, &gC0, NULL, NULL, nil, NO);
+
+    MDCmpLoadOne("HBWechatHelper.dylib");
+    MDCmpRanges();
+    NSDictionary *hb = MDCmpScan(@"after-hb", &m1, &gC1, &m0, &gC0, nil, YES);
+    MDSetFree(&m0);
+    NSLog(@"[MonkeyDev] cmp hb-new-classes=%lu", (unsigned long)(gC1.count - gC0.count));
+
+    MDCmpLoadOne("MikotoHelper.dylib");
+    MDCmpRanges();
+    NSDictionary *both = MDCmpScan(@"after-mk", &m2, &gC2, &m1, &gC1, hb, YES);
+    MDCmpPointers(@"after-mk");
+    MDSetFree(&m1);
+    MDSetFree(&m2);
+    NSLog(@"[MonkeyDev] cmp mk-new-classes=%lu labeled=%lu total-elapsed=%.2f", (unsigned long)(gC2.count - gC1.count), (unsigned long)both.count, -[gCmpStart timeIntervalSinceNow]);
+    gCmpPrev = both;
+}
+// ===================== 临时诊断结束 ======================
+
+// Leave CHUseSubstrate undefined to use CaptainHook's internal runtime backend.
+// Replace this class and selector with the method you want to investigate.
+CHDeclareClass(UIViewController);
+
+CHMethod1(void, UIViewController, viewDidAppear, BOOL, animated) {
+    // Call the original implementation (including other installed hooks).
+    CHSuper1(UIViewController, viewDidAppear, animated);
+    static BOOL logged;
+    if (!logged) {
+        logged = YES;
+        NSLog(@"[MonkeyDev] CaptainHook hook executed: %@", NSStringFromClass(self.class));
+    }
+}
+
+__attribute__((constructor)) static void monkeyDevEntry(void) {
+    NSLog(@"[MonkeyDev] Objective-C dylib loaded: wechatproDylib");
+    MDOpenFrameworksDir();
+    MDLoadPass(1);
+    MDCmpRun();   // 临时诊断：逐个加载插件并在前后各扫一遍（代替 MDLoadPass(0)）
+    for (int delay = 10; delay <= 40; delay += 30) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            MDCmpRescan([NSString stringWithFormat:@"t+%ds", delay]);
+        });
+    }
+    CHLoadClass(UIViewController);
+    CHHook1(UIViewController, viewDidAppear);
+}

@@ -1,0 +1,15 @@
+{
+  "name": "ipas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "wrangler": "4.170.0",
+    "qrcode-generator": "2.0.4",
+    "marked": "17.0.1",
+    "dompurify": "3.3.1"
+  }
+}

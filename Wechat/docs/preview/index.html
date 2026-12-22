@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5ee">
+  <title>微信多开 · iOS 安装预览</title>
+  <link rel="icon" type="image/png" href="app-icon.png">
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f5ee;
+      --ink: #16291f;
+      --muted: #4c6155;
+      --line: #d7ded4;
+      --green: #123f31;
+      --lime: #def58d;
+      --sans: "Instrument Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); }
+    .shell { width: min(100% - 48px, 960px); margin-inline: auto; }
+    .mast {
+      display: flex; justify-content: space-between; align-items: center;
+      min-height: 90px; gap: 12px; border-bottom: 1px solid var(--line);
+      font-size: 13px; letter-spacing: .05em;
+    }
+    .mast strong { display: flex; align-items: center; gap: 10px; }
+    .mast strong::before { content: ""; width: 8px; height: 8px; background: #367759; border-radius: 50%; }
+    .mast span { color: var(--muted); }
+    main { padding-block: clamp(30px, 7vw, 88px) 40px; }
+    .release {
+      display: grid; grid-template-columns: 1fr 1fr;
+      background: #fffef9; border: 1px solid var(--line); border-radius: 24px;
+      overflow: hidden; box-shadow: 0 16px 42px #1536280c;
+    }
+    .sheet { padding: clamp(24px, 4.8vw, 54px); }
+    .app-heading { display: flex; align-items: center; gap: 15px; }
+    .app-icon {
+      width: 60px; height: 60px; flex: 0 0 auto; display: block;
+      border-radius: 14px; box-shadow: 0 3px 9px #16291f22;
+    }
+    h1 { margin: 0; font-size: clamp(34px, 5.1vw, 56px); line-height: 1.15; letter-spacing: -.07em; }
+    .summary { margin: 13px 0 28px; color: var(--muted); font-size: 15px; line-height: 1.75; }
+    dl { display: grid; grid-template-columns: .85fr 1.15fr; margin: 0 0 28px; border-block: 1px solid var(--line); }
+    dl > div { padding-block: 14px; }
+    dl > div + div { border-left: 1px solid var(--line); padding-left: 19px; }
+    dt { font-size: 12px; color: var(--muted); }
+    dd { margin: 6px 0 0; font-family: var(--mono); font-size: 16px; }
+    .install {
+      display: flex; width: 100%; min-height: 53px; align-items: center; justify-content: space-between;
+      padding: 12px 17px; border: none; border-radius: 11px; cursor: pointer;
+      color: white; background: var(--green); font: 650 16px var(--sans); text-align: left;
+      transition: background .18s ease;
+    }
+    .install:hover { background: #1b5643; }
+    :where(button, summary):focus-visible { outline: 3px solid #448267; outline-offset: 4px; }
+    .arrow { font: 23px var(--sans); line-height: 1; color: var(--lime); }
+    .install-note { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .art {
+      display: grid; isolation: isolate; place-items: center; position: relative; overflow: hidden;
+      min-height: 360px;
+      background: radial-gradient(ellipse at 52% 45%, #27543e 0%, #163e30 48%, #112f25 100%);
+    }
+    .art::before {
+      position: absolute; inset: 0; z-index: -1; content: "";
+      background: radial-gradient(#c9e8a8 0.7px, transparent 0.9px) 5px 5px / 15px 15px;
+      opacity: .19;
+    }
+    .orbit {
+      display: grid; width: min(77%, 326px); aspect-ratio: 1; place-items: center;
+      border: 1px solid #d9eea02e; border-radius: 50%;
+      box-shadow: 0 0 0 28px #d9eea00b, inset 0 0 0 22px #d9eea009;
+    }
+    .phone {
+      position: relative; width: 107px; height: 192px; border-radius: 22px;
+      background: linear-gradient(160deg, #345b46, #1b3e31 75%);
+      border: 1.5px solid #aacca0; box-shadow: 12px 17px 25px #081e17b0, inset 0 0 0 5px #153a2d;
+      transform: rotate(-12deg);
+    }
+    .phone::before, .phone::after { position: absolute; left: 50%; transform: translateX(-50%); content: ""; border-radius: 8px; }
+    .phone::before { top: 12px; width: 26px; height: 7px; background: #102f23; }
+    .phone::after { bottom: 12px; width: 29px; height: 2px; background: #91b39b; }
+    .download {
+      position: absolute; display: grid; place-items: center;
+      top: 58px; left: 20px; width: 66px; height: 66px; border-radius: 17px;
+      color: #173a29; background: var(--lime); font: 43px/1 var(--sans);
+      box-shadow: 0 7px 16px #0d211a50;
+    }
+    .help { margin-top: 22px; border-block: 1px solid var(--line); }
+    summary { display: flex; min-height: 52px; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; gap: 12px; font-size: 14px; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; font: 20px/1 var(--mono); }
+    details[open] summary::after { content: "−"; }
+    .help p { max-width: 55ch; margin: 0 0 17px; color: var(--muted); font-size: 14px; line-height: 1.8; }
+    dialog {
+      width: min(100% - 42px, 400px); padding: 25px; margin: auto; border: 1px solid var(--line);
+      border-radius: 18px; background: #fffef9; color: var(--ink);
+    }
+    dialog::backdrop { background: #0b25199c; }
+    dialog h2 { margin: 0; font-size: 22px; }
+    dialog p { margin: 12px 0 20px; color: var(--muted); line-height: 1.7; }
+    @media (max-width: 640px) {
+      .shell { width: calc(100% - 32px); }
+      .mast { min-height: 61px; }
+      .release { grid-template-columns: 1fr; border-radius: 20px; }
+      .art { grid-row: 1; min-height: 192px; }
+      .orbit { width: 140px; }
+      .phone { transform: rotate(-12deg) scale(.63); }
+      .summary { margin-bottom: 18px; }
+      dl { margin-bottom: 18px; }
+      main { padding-top: 20px; }
+    }
+    @media (prefers-reduced-motion: reduce) { .install { transition: none; } }
+  </style>
+</head>
+<body>
+  <header class="shell mast">
+    <strong>iOS 安装</strong>
+    <span>页面预览</span>
+  </header>
+  <main class="shell">
+    <article class="release" aria-labelledby="app-name">
+      <div class="sheet">
+        <div class="app-heading">
+          <img class="app-icon" src="app-icon.png" alt="" width="60" height="60">
+          <h1 id="app-name">微信多开</h1>
+        </div>
+        <p class="summary">请选择已登记的 iPhone，并在 Safari 中打开此页。</p>
+        <dl>
+          <div><dt>版本</dt><dd>8.0.80</dd></div>
+          <div><dt>构建号</dt><dd>8.0.80.34</dd></div>
+        </dl>
+        <button id="install" class="install" type="button">
+          安装到 iPhone <span class="arrow" aria-hidden="true">↓</span>
+        </button>
+        <p class="install-note">预览版 · 点击可查看安装提示</p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="orbit"><div class="phone"><span class="download">↓</span></div></div>
+      </div>
+    </article>
+    <details class="help">
+      <summary>无法安装？</summary>
+      <p>请确认这台 iPhone 已登记。如果你从飞书打开链接，可以先通过右上角菜单切换到 Safari，再重新点击安装。</p>
+    </details>
+  </main>
+  <dialog id="preview-dialog" aria-labelledby="dialog-title">
+    <h2 id="dialog-title">安装预览</h2>
+    <p>正式发布后，点击安装会交给 iOS，并由系统弹出安装确认。本地预览只展示这一入口。</p>
+    <form method="dialog">
+      <button class="install" autofocus>返回预览</button>
+    </form>
+  </dialog>
+  <script>
+    const installButton = document.getElementById("install");
+    const previewDialog = document.getElementById("preview-dialog");
+    installButton.addEventListener("click", () => previewDialog.showModal());
+  </script>
+</body>
+</html>

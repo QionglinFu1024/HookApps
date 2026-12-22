@@ -1,0 +1,273 @@
+// 黄白助手「点歌」的只读诊断（2026-12-08 用过一次，查清后从工程源码里删掉了，留在这里备用）。
+// 这是当时 aaatestTemp-huangbai/wechatpro/wechatproDylib/wechatproDylib.m 里的两段原文，整段包在 #if MD_MUSIC_DIAG 里，
+// 默认不编译，只有构建命令加 GCC_PREPROCESSOR_DEFINITIONS='$(inherited) DEBUG=1 MD_MUSIC_DIAG=1' 才编进来。
+// 用法：第一段贴在 UIViewController 的两个钩子函数之后、构造函数之前；第二段贴在构造函数里 HBAliasInstall(); 之后。
+// 做法、怎么装进发布版同一个包名、取日志的命令，见 docs/真机测试工程说明.md「WechatPro3 的临时点歌诊断」。
+// 它挂在微信自己的类上（不碰插件的类），只打日志：6 个收消息入口、CGI 请求入口、发卡片入口。
+// 不记消息内容、账号、群号。日志以「[MonkeyDev] diag music:」开头，同时写应用沙盒的 Documents/md-music-diag.log。
+// 注意这套 CaptainHook 的宏要把选择器逐段拆开传；不在头文件里的类用 CHLoadLateClass。
+// 当时的结论（真机日志 + 模拟器对照）记在 docs/黄白助手分析/功能/点歌.md：点歌指令到了入口，插件在发搜歌请求之前退出，
+// 原因是群不在插件的「点歌群聊白名单」里。
+
+// ================= 第一段：诊断本体 =================
+#if MD_MUSIC_DIAG
+// ---- 临时只读诊断（2026-12-08，查「点歌没反应」）----
+// 默认不编译：只有 xcodebuild 命令行加 GCC_PREPROCESSOR_DEFINITIONS='$(inherited) DEBUG=1 MD_MUSIC_DIAG=1' 才编进来，
+// 平时构建和打发布包都不带它。只挂在微信自己的类上（CMessageMgr、FlutterCgiPlugin），不碰插件的类；
+// 只打日志，参数原样往下传；CGI 请求的回复块包了一层，记完再交给原来的块。
+// 不记消息内容、账号、群号，只记「是不是」。查完整段删掉。
+// 日志都以「[MonkeyDev] diag music:」开头，进控制台，同时追加到应用沙盒的 Documents/md-music-diag.log（超过 1MB 清一次）。
+#import <stdarg.h>
+#import <time.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+
+CHDeclareClass(CMessageMgr);
+CHDeclareClass(FlutterCgiPlugin);
+
+static NSInteger MDDMessageCount, MDDRequestCount;
+static Class MDDWrapClass;
+static NSString *const MDDGateKey = @"hbcKUbvbJKCbhjtgGfvkBcbjhkVClzjBCV";
+
+static void MDDLog(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    NSLog(@"[MonkeyDev] diag music: %@", message);
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject
+                stringByAppendingPathComponent:@"md-music-diag.log"];
+    });
+    @try {
+        NSFileManager *manager = NSFileManager.defaultManager;
+        unsigned long long size = [[manager attributesOfItemAtPath:path error:nil] fileSize];
+        if (size > 1024 * 1024) [manager removeItemAtPath:path error:nil];
+        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"HH:mm:ss.SSS";
+        NSString *row = [NSString stringWithFormat:@"%@ %@\n", [formatter stringFromDate:NSDate.date], message];
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!handle) {
+            [row writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return;
+        }
+        [handle seekToEndOfFile];
+        [handle writeData:[row dataUsingEncoding:NSUTF8StringEncoding]];
+        [handle closeFile];
+    } @catch (NSException *exception) {
+        NSLog(@"[MonkeyDev] diag music: 写日志文件出错：%@ %@", exception.name, exception.reason);
+    }
+}
+
+// 读一个属性或成员变量，标量会变成 NSNumber；没有这一项或对象不认时返回 nil，不抛异常。
+static id MDDValue(id object, NSString *key) {
+    if (!object || !key) return nil;
+    @try {
+        return [object valueForKey:key];
+    } @catch (NSException *exception) {
+        return nil;
+    }
+}
+
+static BOOL MDDIsGroup(id value) {
+    return [value isKindOfClass:NSString.class] && [value hasSuffix:@"@chatroom"];
+}
+
+static BOOL MDDResponds(NSString *className, NSString *selector) {
+    Class cls = NSClassFromString(className);
+    return cls && [cls instancesRespondToSelector:NSSelectorFromString(selector)];
+}
+
+// 插件的几项设置，以及微信的搜歌类此刻认不认插件用的那几个方法；最后照插件的做法建一个搜歌请求。
+static void MDDProbe(NSString *when) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    MDDLog(@"（%@）插件设置：闸门 %@，已同意 %@，点歌 %@，发卡片 %@，音源 %@", when, MDDValue(defaults, MDDGateKey),
+           MDDValue(defaults, @"cBuBChjbzjbLKlnqinklsgdhiobB"), MDDValue(defaults, @"openWYYMusic"),
+           MDDValue(defaults, @"openMusicXmlSend"), MDDValue(defaults, @"getNewSrcMusicGent"));
+    MDDLog(@"（%@）MusicLiveSearchReq 实例响应 setOffset: %d setQueryContent: %d setRequestId: %d serializedData %d；MusicLiveSearchResp 响应 mergeFromData: %d infos %d", when,
+           MDDResponds(@"MusicLiveSearchReq", @"setOffset:"), MDDResponds(@"MusicLiveSearchReq", @"setQueryContent:"),
+           MDDResponds(@"MusicLiveSearchReq", @"setRequestId:"), MDDResponds(@"MusicLiveSearchReq", @"serializedData"),
+           MDDResponds(@"MusicLiveSearchResp", @"mergeFromData:"), MDDResponds(@"MusicLiveSearchResp", @"infos"));
+    @try {
+        id request = [[NSClassFromString(@"MusicLiveSearchReq") alloc] init];
+        SEL setQuery = NSSelectorFromString(@"setQueryContent:");
+        if ([request respondsToSelector:setQuery]) ((void (*)(id, SEL, id))objc_msgSend)(request, setQuery, @"测试");
+        SEL serialize = NSSelectorFromString(@"serializedData");
+        id data = [request respondsToSelector:serialize] ? ((id (*)(id, SEL))objc_msgSend)(request, serialize) : nil;
+        MDDLog(@"（%@）照插件的做法建一个搜歌请求：serializedData 得到 %@，%lu 字节", when, NSStringFromClass([data class]),
+               (unsigned long)([data respondsToSelector:@selector(length)] ? [data length] : 0));
+    } @catch (NSException *exception) {
+        MDDLog(@"（%@）照插件的做法建搜歌请求时抛出异常：%@ %@", when, exception.name, exception.reason);
+    }
+}
+
+// 一条消息是不是点歌指令：是就记一行。正文在哪个字段不确定，两个字段都看；群消息的正文前面可能带「发送人：」。
+static void MDDNoteOne(NSString *entry, id wrap, BOOL inList) {
+    if (![wrap isKindOfClass:MDDWrapClass]) return;
+    NSString *content = MDDValue(wrap, @"m_nsContent");
+    if (![content isKindOfClass:NSString.class]) content = MDDValue(wrap, @"m_nsPushContent");
+    if (![content isKindOfClass:NSString.class] || !([content hasPrefix:@"点歌"] || [content containsString:@"\n点歌"])) return;
+    MDDMessageCount++;
+    MDDProbe([NSString stringWithFormat:@"第 %ld 条点歌指令到达「%@」时", (long)MDDMessageCount, entry]);
+    MDDLog(@"第 %ld 条点歌指令到了「%@」%@：类型 %d，发送人是群 %d，目标是群 %d，会话是群 %d，自己发的 %d，新消息 %d，状态 %d，创建于 %d 秒前",
+           (long)MDDMessageCount, entry, inList ? @"（在消息数组里）" : @"", [MDDValue(wrap, @"m_uiMessageType") intValue],
+           MDDIsGroup(MDDValue(wrap, @"m_nsFromUsr")), MDDIsGroup(MDDValue(wrap, @"m_nsToUsr")), MDDIsGroup(MDDValue(wrap, @"m_nsRealChatUsr")),
+           [MDDValue(wrap, @"m_bIsSend") intValue], [MDDValue(wrap, @"m_bNew") intValue], [MDDValue(wrap, @"m_uiStatus") intValue],
+           (int)(time(NULL) - [MDDValue(wrap, @"m_uiCreateTime") intValue]));
+}
+
+// 每个收消息入口的两个参数哪个是消息（或消息数组）不确定，都看一遍。
+static void MDDWatch(NSString *entry, id first, id second) {
+    @try {
+        for (id arg in @[first ?: NSNull.null, second ?: NSNull.null]) {
+            if ([arg isKindOfClass:NSArray.class]) {
+                NSUInteger count = MIN([arg count], (NSUInteger)50);
+                for (NSUInteger i = 0; i < count; i++) MDDNoteOne(entry, arg[i], YES);
+            } else if (arg != NSNull.null) {
+                MDDNoteOne(entry, arg, NO);
+            }
+        }
+    } @catch (NSException *exception) {
+        MDDLog(@"看「%@」收到的消息时出错：%@ %@", entry, exception.name, exception.reason);
+    }
+}
+
+// 对象的成员变量：数值照记，字符串只记路径和带 music 的，其余只记「是个字符串」。
+static NSString *MDDIvarDump(id object) {
+    unsigned int count = 0;
+    Ivar *ivars = class_copyIvarList(object_getClass(object), &count);
+    NSMutableString *text = [NSMutableString string];
+    for (unsigned int i = 0; i < count && i < 60; i++) {
+        const char *type = ivar_getTypeEncoding(ivars[i]);
+        const char *name = ivar_getName(ivars[i]);
+        if (!type || !name) continue;
+        id value = nil;
+        if (type[0] == '@') {
+            value = object_getIvar(object, ivars[i]);
+            if ([value isKindOfClass:NSString.class] && ![value hasPrefix:@"/"] && ![value containsString:@"music"]) value = @"<字符串>";
+            else if (value) value = NSStringFromClass([value class]);
+        } else if (type[0] == 'q') {
+            value = @(*(long long *)((uint8_t *)(__bridge void *)object + ivar_getOffset(ivars[i])));
+        } else if (type[0] == 'i' || type[0] == 'I' || type[0] == 'l' || type[0] == 'L') {
+            value = @(*(int32_t *)((uint8_t *)(__bridge void *)object + ivar_getOffset(ivars[i])));
+        } else if (type[0] == 'B' || type[0] == 'c' || type[0] == 'b' || type[0] == 'C') {
+            value = @(*((uint8_t *)(__bridge void *)object + ivar_getOffset(ivars[i])));
+        } else {
+            continue;
+        }
+        [text appendFormat:@"%s=%@ ", name, value];
+    }
+    free(ivars);
+    return text;
+}
+
+static BOOL MDDRequestIsMusic(id request) {
+    long long funcId = [MDDValue(request, @"funcId") longLongValue];
+    NSString *uri = MDDValue(request, @"uri");
+    return funcId == 4114 || [uri containsString:@"musiclivesearch"];
+}
+
+// 把回复先记下来，再交给原来的处理块。
+static id MDDWrapCompletion(id completion, NSString *label) {
+    if (!completion) return nil;
+    void (^original)(id) = completion;
+    return ^(id response) {
+        @try {
+            id data = MDDValue(response, @"data");
+            if (data && ![data isKindOfClass:NSData.class] && [data respondsToSelector:@selector(data)]) data = [data performSelector:@selector(data)];
+            NSUInteger length = [data respondsToSelector:@selector(length)] ? [data length] : 0;
+            NSMutableString *head = [NSMutableString string];
+            const uint8_t *bytes = [data isKindOfClass:NSData.class] ? (const uint8_t *)[(NSData *)data bytes] : NULL;
+            for (NSUInteger i = 0; bytes && i < length && i < 96; i++) [head appendFormat:@"%02x", bytes[i]];
+            MDDLog(@"%@ 的回复：类 %@，errorType %@，errorCode %@，数据 %lu 字节，开头 %@", label, NSStringFromClass([response class]),
+                   MDDValue(response, @"errorType"), MDDValue(response, @"errorCode"), (unsigned long)length, head);
+        } @catch (NSException *exception) {
+            MDDLog(@"读 %@ 的回复时出错：%@ %@", label, exception.name, exception.reason);
+        }
+        original(response);
+    };
+}
+
+// 微信的收消息入口。插件挂的是 AsyncOnAddMsg:MsgWrap:，其余几个一起看着，万一 8.0.81 里消息是从别处进来的。
+CHMethod2(void, CMessageMgr, AsyncOnPreAddMsg, id, msg, MsgWrap, id, wrap) {
+    MDDWatch(@"AsyncOnPreAddMsg:MsgWrap:", msg, wrap);
+    CHSuper2(CMessageMgr, AsyncOnPreAddMsg, msg, MsgWrap, wrap);
+}
+
+CHMethod2(void, CMessageMgr, AsyncOnAddMsg, id, msg, MsgWrap, id, wrap) {
+    MDDWatch(@"AsyncOnAddMsg:MsgWrap:", msg, wrap);
+    CHSuper2(CMessageMgr, AsyncOnAddMsg, msg, MsgWrap, wrap);
+}
+
+CHMethod2(void, CMessageMgr, AsyncOnAddMsgListForSession, id, list, NotifyUsrName, id, user) {
+    MDDWatch(@"AsyncOnAddMsgListForSession:NotifyUsrName:", list, user);
+    CHSuper2(CMessageMgr, AsyncOnAddMsgListForSession, list, NotifyUsrName, user);
+}
+
+CHMethod2(void, CMessageMgr, AsyncOnAddMsgForSession, id, msg, MsgWrap, id, wrap) {
+    MDDWatch(@"AsyncOnAddMsgForSession:MsgWrap:", msg, wrap);
+    CHSuper2(CMessageMgr, AsyncOnAddMsgForSession, msg, MsgWrap, wrap);
+}
+
+CHMethod3(void, CMessageMgr, AsyncOnAddMsgForSession, id, msg, MsgWrap, id, wrap, NewMsgArriveNotify, BOOL, notify) {
+    MDDWatch(@"AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:", msg, wrap);
+    CHSuper3(CMessageMgr, AsyncOnAddMsgForSession, msg, MsgWrap, wrap, NewMsgArriveNotify, notify);
+}
+
+CHMethod2(void, CMessageMgr, AddMsg, id, msg, MsgWrap, id, wrap) {
+    MDDWatch(@"AddMsg:MsgWrap:", msg, wrap);
+    CHSuper2(CMessageMgr, AddMsg, msg, MsgWrap, wrap);
+}
+
+CHMethod2(void, FlutterCgiPlugin, sendRequest, id, request, completion, id, completion) {
+    NSString *label = [NSString stringWithFormat:@"第 %ld 个 CGI 请求", (long)++MDDRequestCount];
+    @try {
+        MDDLog(@"发出 %@%@：类 %@，成员变量 %@", label, MDDRequestIsMusic(request) ? @"（搜歌）" : @"",
+               NSStringFromClass(object_getClass(request)), MDDIvarDump(request));
+    } @catch (NSException *exception) {
+        MDDLog(@"看 CGI 请求时出错：%@ %@", exception.name, exception.reason);
+    }
+    CHSuper2(FlutterCgiPlugin, sendRequest, request, completion, MDDWrapCompletion(completion, label));
+}
+
+CHMethod4(void, CMessageMgr, AddAppMsg, id, msg, MsgWrap, id, wrap, Data, id, data, Scene, unsigned int, scene) {
+    @try {
+        id source = [wrap isKindOfClass:MDDWrapClass] ? wrap : msg;
+        id content = MDDValue(source, @"m_nsContent");
+        MDDLog(@"调用发卡片入口：类型 %d，目标是群 %d，卡片文字 %lu 字，附加数据 %lu 字，场景 %u",
+               [MDDValue(source, @"m_uiMessageType") intValue], MDDIsGroup(MDDValue(source, @"m_nsToUsr")),
+               (unsigned long)([content respondsToSelector:@selector(length)] ? [content length] : 0),
+               (unsigned long)([data respondsToSelector:@selector(length)] ? [data length] : 0), scene);
+    } @catch (NSException *exception) {
+        MDDLog(@"看发卡片时出错：%@ %@", exception.name, exception.reason);
+    }
+    CHSuper4(CMessageMgr, AddAppMsg, msg, MsgWrap, wrap, Data, data, Scene, scene);
+}
+#endif
+
+// ================= 第二段：构造函数里 =================
+#if MD_MUSIC_DIAG
+    // 临时只读诊断。CMessageMgr、FlutterCgiPlugin 不在任何头文件里，按名字取（CHLoadLateClass）。
+    // 钩子在插件之后挂，所以先记日志，再轮到插件的钩子。
+    MDDWrapClass = NSClassFromString(@"CMessageWrap");
+    if (CHLoadLateClass(CMessageMgr)) {
+        CHHook2(CMessageMgr, AsyncOnPreAddMsg, MsgWrap);
+        CHHook2(CMessageMgr, AsyncOnAddMsg, MsgWrap);
+        CHHook2(CMessageMgr, AsyncOnAddMsgListForSession, NotifyUsrName);
+        CHHook2(CMessageMgr, AsyncOnAddMsgForSession, MsgWrap);
+        CHHook3(CMessageMgr, AsyncOnAddMsgForSession, MsgWrap, NewMsgArriveNotify);
+        CHHook2(CMessageMgr, AddMsg, MsgWrap);
+        CHHook4(CMessageMgr, AddAppMsg, MsgWrap, Data, Scene);
+    }
+    if (CHLoadLateClass(FlutterCgiPlugin)) CHHook2(FlutterCgiPlugin, sendRequest, completion);
+    MDDLog(@"诊断已挂上（第 2 版）：收到类 %d / %d / %d；收消息入口在不在：%d %d %d %d %d %d；发卡片入口 %d；CGI 请求入口 %d",
+           CHClass(CMessageMgr) != Nil, CHClass(FlutterCgiPlugin) != Nil, MDDWrapClass != Nil,
+           MDDResponds(@"CMessageMgr", @"AsyncOnPreAddMsg:MsgWrap:"), MDDResponds(@"CMessageMgr", @"AsyncOnAddMsg:MsgWrap:"),
+           MDDResponds(@"CMessageMgr", @"AsyncOnAddMsgListForSession:NotifyUsrName:"), MDDResponds(@"CMessageMgr", @"AsyncOnAddMsgForSession:MsgWrap:"),
+           MDDResponds(@"CMessageMgr", @"AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:"), MDDResponds(@"CMessageMgr", @"AddMsg:MsgWrap:"),
+           MDDResponds(@"CMessageMgr", @"AddAppMsg:MsgWrap:Data:Scene:"), MDDResponds(@"FlutterCgiPlugin", @"sendRequest:completion:"));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ MDDProbe(@"启动后 10 秒"); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ MDDProbe(@"启动后 45 秒"); });
+#endif

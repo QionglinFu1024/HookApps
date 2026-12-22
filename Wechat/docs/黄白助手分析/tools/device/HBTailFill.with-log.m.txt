@@ -1,0 +1,379 @@
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+
+// 给插件「请输入音乐小尾巴」的弹窗加三个「填入」按钮（WechatPro3 专用，用户 2026-12-08 提的）。
+// 这个弹窗是插件用微信的弹窗类 WCUIAlertView 建的：说明文字里列了三个常用的小尾巴（应用的 AppID），下面一个输入框。
+// 原来只能照着说明一个字一个字敲。插件文件不改，这里做的是：
+// 1. 挂在微信这个类的两个方法上。建弹窗时（initWithTitle:message:）把标题记在弹窗对象上；show 之后如果标题是
+//    「请输入音乐小尾巴」，就开始找那条说明文字（每 0.15 秒找一次，最多约两秒）。
+// 2. 说明文字是弹窗里一个含着这些 AppID 的 UILabel 或 UITextView。找到后按它的字体和宽度把文字重新排一遍，
+//    算出每个 AppID 最后一个字的位置，在后面放一个小按钮「填入」。按钮是说明文字的子视图，跟着弹窗一起移动。
+// 3. 点「填入」：找到弹窗里的输入框（和说明文字在同一个视图树里、关系最近的那个可输入的视图），把这一串写进去，
+//    再告诉弹窗文字变了。按钮变成「已填入」。弹窗不关，想用就再点「确定」。
+// 只认这一个标题，别的弹窗不动。
+//
+// 排查用的日志：构建命令加 HB_TAIL_FILL_LOG=1 时，把「按钮放在哪、点没点着、找到了哪个输入框」写进应用沙盒的
+// Documents/md-tail-fill.log（只记类名、位置、字数，不记内容）。平时构建不带这个宏，不写日志。查稳定后把这一段删掉。
+
+// 只声明用到的几个方法（微信的类，不在任何头文件里；按名字取类）。
+@interface WCUIAlertView : NSObject
+- (id)initWithTitle:(NSString *)title message:(NSString *)message;
+- (void)show;
+@end
+
+static NSString *const kHBTailAlertTitle = @"请输入音乐小尾巴";
+static NSString *const kHBTailFillTitle = @"填入";
+static NSString *const kHBTailFilledTitle = @"已填入";
+// 弹窗说明文字里列出的三个，按出现顺序。
+static NSString *const kHBTailIDs[] = { @"wx276cd3ba4592bb9f", @"wx76fdd06dde311af3", @"wx8dd6ecd81906fd84" };
+static const NSInteger kHBTailIDCount = sizeof(kHBTailIDs) / sizeof(kHBTailIDs[0]);
+static const NSInteger kHBTailButtonTag = 0x484254;      // 按钮的 tag：这个数加序号
+static char kHBTailTitleKey;
+static char kHBTailDoneKey;
+
+void HBTailFillInstall(void);
+
+static IMP gHBTailOriginalInit;
+static IMP gHBTailOriginalShow;
+static BOOL gHBTailSearching;
+
+// ---------- 排查日志（只在带 HB_TAIL_FILL_LOG 构建时才有） ----------
+
+#ifdef HB_TAIL_FILL_LOG
+#import <stdarg.h>
+static void HBTailLog(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    NSLog(@"[MonkeyDev] HB tail fill: %@", message);
+    @try {
+        static NSString *path;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject
+                    stringByAppendingPathComponent:@"md-tail-fill.log"];
+        });
+        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"HH:mm:ss.SSS";
+        NSString *row = [NSString stringWithFormat:@"%@ %@\n", [formatter stringFromDate:NSDate.date], message];
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!handle) {
+            [row writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return;
+        }
+        [handle seekToEndOfFile];
+        [handle writeData:[row dataUsingEncoding:NSUTF8StringEncoding]];
+        [handle closeFile];
+    } @catch (NSException *exception) {
+    }
+}
+#else
+#define HBTailLog(...) do {} while (0)
+#endif
+
+// 一个视图往上到窗口的链，只记类名，用来在日志里说明视图是怎么嵌套的。
+__attribute__((unused)) static NSString *HBTailChain(UIView *view) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (UIView *v = view; v; v = v.superview) [names addObject:NSStringFromClass(v.class)];
+    return [names componentsJoinedByString:@" <- "];
+}
+
+__attribute__((unused)) static NSString *HBTailFrameText(UIView *view) {
+    CGRect r = view.frame;
+    return [NSString stringWithFormat:@"(%.0f,%.0f %.0fx%.0f)", r.origin.x, r.origin.y, r.size.width, r.size.height];
+}
+
+// ---------- 挂钩 ----------
+
+// 换上新的实现，原来的实现存下来（和 HBAlias.m 里的做法相同）。
+static BOOL HBTailHook(Class cls, SEL selector, IMP imp, IMP *original) {
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) return NO;
+    if (class_addMethod(cls, selector, imp, method_getTypeEncoding(method))) return YES;
+    *original = method_setImplementation(method, imp);
+    return YES;
+}
+
+static id HBTailInit(id alert, SEL selector, NSString *title, NSString *message) {
+    objc_setAssociatedObject(alert, &kHBTailTitleKey, title, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (!gHBTailOriginalInit) return nil;
+    return ((id (*)(id, SEL, NSString *, NSString *))gHBTailOriginalInit)(alert, selector, title, message);
+}
+
+// ---------- 找说明文字 ----------
+
+// 一个视图上显示的文字：UILabel / UITextView 的 attributedText 或 text；没有就返回 nil。
+static NSString *HBTailTextOf(UIView *view) {
+    if ([view respondsToSelector:@selector(attributedText)]) {
+        id text = [(id)view attributedText];
+        if ([text isKindOfClass:NSAttributedString.class]) return [(NSAttributedString *)text string];
+        if ([text isKindOfClass:NSString.class]) return text;
+    }
+    if ([view respondsToSelector:@selector(text)]) {
+        id text = [(id)view text];
+        if ([text isKindOfClass:NSString.class]) return text;
+    }
+    return nil;
+}
+
+static UIView *HBTailFindLabel(UIView *view) {
+    NSString *text = HBTailTextOf(view);
+    if (text && [text containsString:kHBTailIDs[0]]) return view;
+    for (UIView *child in view.subviews) {
+        UIView *found = HBTailFindLabel(child);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static NSArray<UIWindow *> *HBTailWindows(void) {
+    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene isKindOfClass:UIWindowScene.class]) { for (UIWindow *window in ((UIWindowScene *)scene).windows) [windows addObject:window]; }
+        }
+    }
+    if (!windows.count) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        for (UIWindow *window in UIApplication.sharedApplication.windows) [windows addObject:window];
+#pragma clang diagnostic pop
+    }
+    return windows;
+}
+
+// ---------- 找输入框 ----------
+
+static BOOL HBTailIsInput(UIView *view) {
+    return [view isKindOfClass:UITextField.class] || [view isKindOfClass:UITextView.class] || [view conformsToProtocol:@protocol(UITextInput)];
+}
+
+static BOOL HBTailIsVisible(UIView *view) {
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden || v.alpha < 0.01) return NO;
+    }
+    return view.window != nil && CGRectGetWidth(view.bounds) > 0 && CGRectGetHeight(view.bounds) > 0;
+}
+
+// 这个视图和说明文字的「亲近程度」：它们共同的上级离它们越近，数越大；只共用一个窗口时是 0。
+static NSInteger HBTailRelatedness(UIView *view, NSArray<UIView *> *labelChain) {
+    for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
+        NSUInteger index = [labelChain indexOfObjectIdenticalTo:ancestor];
+        if (index != NSNotFound) return (NSInteger)labelChain.count - 1 - (NSInteger)index;
+    }
+    return -1;
+}
+
+// 在 root 下面找出和说明文字关系最近的输入框。不能拿来就用的原因：弹窗后面页面里常有隐藏的搜索框，
+// 从窗口整个往下找、取第一个，会先碰到它。
+static void HBTailPickInput(UIView *view, UIView *label, NSArray<UIView *> *labelChain, UIView **best, NSInteger *bestScore) {
+    if (view != label && HBTailIsInput(view) && [view respondsToSelector:@selector(setText:)]) {
+        NSInteger score = HBTailRelatedness(view, labelChain) * 2 + (HBTailIsVisible(view) ? 1 : 0);
+        if (score > *bestScore) {
+            *bestScore = score;
+            *best = view;
+        }
+    }
+    for (UIView *child in view.subviews) HBTailPickInput(child, label, labelChain, best, bestScore);
+}
+
+static UIView *HBTailInputForLabel(UIView *label) {
+    NSMutableArray<UIView *> *chain = [NSMutableArray array];
+    for (UIView *v = label; v; v = v.superview) [chain addObject:v];
+    UIView *best = nil;
+    NSInteger bestScore = -1;
+    HBTailPickInput(chain.lastObject, label, chain, &best, &bestScore);
+    return best;
+}
+
+// ---------- 算位置 ----------
+
+// 某段文字在这个视图里最后一个字的框（坐标相对这个视图），用来把按钮放在它后面。
+// 做法是按视图的字体、宽度和换行方式把同一段文字重新排一遍。这段文字要是被截掉没显示出来，返回 CGRectNull。
+static CGRect HBTailRectOfLastGlyph(UIView *label, NSRange range) {
+    NSAttributedString *text = [label respondsToSelector:@selector(attributedText)] ? [(id)label attributedText] : nil;
+    if (![text isKindOfClass:NSAttributedString.class] || !text.length) {
+        UIFont *font = [label respondsToSelector:@selector(font)] ? (UIFont *)[(id)label font] : [UIFont systemFontOfSize:14];
+        NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+        style.lineBreakMode = NSLineBreakByWordWrapping;
+        text = [[NSAttributedString alloc] initWithString:HBTailTextOf(label) ?: @"" attributes:@{NSFontAttributeName: font, NSParagraphStyleAttributeName: style}];
+    }
+    NSLayoutManager *layout = [[NSLayoutManager alloc] init];
+    NSTextContainer *container = [[NSTextContainer alloc] initWithSize:CGSizeMake(CGRectGetWidth(label.bounds), 10000)];
+    container.lineFragmentPadding = 0;
+    container.lineBreakMode = NSLineBreakByWordWrapping;
+    NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:text];
+    [storage addLayoutManager:layout];
+    [layout addTextContainer:container];
+    NSRange shown = NSMakeRange(NSNotFound, 0);
+    NSRange glyphs = [layout glyphRangeForCharacterRange:range actualCharacterRange:&shown];
+    if (shown.length < range.length || !glyphs.length) return CGRectNull;
+    CGRect rect = [layout boundingRectForGlyphRange:NSMakeRange(NSMaxRange(glyphs) - 1, 1) inTextContainer:container];
+    // UITextView 自己排版时文字四周有留白，重新排的那一遍没有，补回来。
+    if ([label isKindOfClass:UITextView.class]) {
+        UITextView *textView = (UITextView *)label;
+        rect.origin.x += textView.textContainerInset.left + textView.textContainer.lineFragmentPadding;
+        rect.origin.y += textView.textContainerInset.top;
+    }
+    return rect;
+}
+
+// ---------- 按钮 ----------
+
+static void HBTailStyle(UIButton *button, BOOL filled, UIColor *tint) {
+    button.backgroundColor = filled ? [tint colorWithAlphaComponent:0.18] : tint;
+    [button setTitle:filled ? kHBTailFilledTitle : kHBTailFillTitle forState:UIControlStateNormal];
+    [button setTitleColor:filled ? tint : [UIColor whiteColor] forState:UIControlStateNormal];
+}
+
+__attribute__((unused)) static NSInteger HBTailTextLength(id input) {
+    id text = [input respondsToSelector:@selector(text)] ? [(id)input text] : [(id)input attributedText];
+    return [text isKindOfClass:NSString.class] ? (NSInteger)[(NSString *)text length] : ([text isKindOfClass:NSAttributedString.class] ? (NSInteger)[(NSAttributedString *)text length] : -1);
+}
+
+static void HBTailPress(UIButton *button) {
+    UIView *label = button.superview;
+    NSInteger index = button.tag - kHBTailButtonTag;
+    if (!label || index < 0 || index >= kHBTailIDCount) return;
+    UIView *input = HBTailInputForLabel(label);
+    if (!input) {
+        HBTailLog(@"点了第 %ld 个按钮，但没找到输入框。说明文字的上级链：%@", (long)index + 1, HBTailChain(label));
+        return;
+    }
+    NSMutableArray<UIView *> *chain = [NSMutableArray array];
+    for (UIView *v = label; v; v = v.superview) [chain addObject:v];
+#ifdef HB_TAIL_FILL_LOG
+    NSInteger before = HBTailTextLength(input);
+#endif
+    ((void (*)(id, SEL, id))objc_msgSend)(input, @selector(setText:), kHBTailIDs[index]);
+    // 和手敲一样，通知弹窗「输入框的内容变了」（它可能靠这个做长度限制）。
+    if ([input isKindOfClass:UIControl.class]) [(UIControl *)input sendActionsForControlEvents:UIControlEventEditingChanged];
+    if ([input isKindOfClass:UITextField.class]) {
+        id delegate = [(UITextField *)input delegate];
+        if ([delegate respondsToSelector:@selector(textFieldDidChange:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(delegate, @selector(textFieldDidChange:), input);
+        }
+    }
+    HBTailLog(@"点了第 %ld 个按钮。输入框是 %@ %@，可见 %d，和说明文字的亲近程度 %ld；字数 %ld -> %ld。输入框的上级链：%@",
+              (long)index + 1, NSStringFromClass(input.class), HBTailFrameText(input), HBTailIsVisible(input), (long)HBTailRelatedness(input, chain),
+              (long)before, (long)HBTailTextLength(input), HBTailChain(input));
+    // 标出现在填的是哪个。
+    for (UIView *sibling in label.subviews) {
+        if (sibling.tag < kHBTailButtonTag) continue;
+        HBTailStyle((UIButton *)sibling, sibling.tag - kHBTailButtonTag == index, label.tintColor);
+    }
+}
+
+// 记下点击到底有没有送到按钮上（被别的手势抢走的话会收到「取消」）。
+@interface HBTailButton : UIButton
+@end
+@implementation HBTailButton
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    HBTailLog(@"按钮收到按下");
+    [super touchesBegan:touches withEvent:event];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    HBTailLog(@"按钮收到抬起");
+    [super touchesEnded:touches withEvent:event];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    HBTailLog(@"按钮上的触摸被取消（被别处的手势抢走了）");
+    [super touchesCancelled:touches withEvent:event];
+}
+@end
+
+@interface HBTailTarget : NSObject
+- (void)press:(UIButton *)button;
+@end
+@implementation HBTailTarget
+- (void)press:(UIButton *)button {
+    HBTailPress(button);
+}
+@end
+static HBTailTarget *gHBTailTarget;
+
+static void HBTailAddButtons(UIView *label) {
+    if (objc_getAssociatedObject(label, &kHBTailDoneKey)) return;
+    objc_setAssociatedObject(label, &kHBTailDoneKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSString *text = HBTailTextOf(label);
+    UIColor *tint = label.tintColor ?: [UIColor colorWithRed:0 green:0.478 blue:1 alpha:1];
+    if (!gHBTailTarget) gHBTailTarget = [[HBTailTarget alloc] init];
+    // 按钮宽度按「已填入」三个字算，点过之后宽度不变。
+    UIFont *font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    CGSize size = [kHBTailFilledTitle sizeWithAttributes:@{NSFontAttributeName: font}];
+    CGFloat width = ceil(size.width) + 14;
+    // 子视图要能收到点击，这个视图本身得允许交互（UILabel 默认不允许）。
+    label.userInteractionEnabled = YES;
+    NSInteger added = 0;
+    for (NSInteger i = 0; i < kHBTailIDCount; i++) {
+        NSRange range = [text rangeOfString:kHBTailIDs[i]];
+        if (range.location == NSNotFound) continue;
+        CGRect last = HBTailRectOfLastGlyph(label, range);
+        if (CGRectIsNull(last)) continue;
+        CGFloat height = MIN(CGRectGetHeight(last) + 2, MAX(ceil(size.height) + 4, 18));
+        CGFloat x = MIN(CGRectGetMaxX(last) + 6, CGRectGetWidth(label.bounds) - width);
+        UIButton *button = [HBTailButton buttonWithType:UIButtonTypeCustom];
+        button.tag = kHBTailButtonTag + i;
+        button.titleLabel.font = font;
+        button.layer.cornerRadius = 4;
+        button.frame = CGRectMake(MAX(x, 0), CGRectGetMinY(last) + (CGRectGetHeight(last) - height) / 2, width, height);
+        HBTailStyle(button, NO, tint);
+        [button addTarget:gHBTailTarget action:@selector(press:) forControlEvents:UIControlEventTouchUpInside];
+        [label addSubview:button];
+        added++;
+    }
+    (void)added;
+    HBTailLog(@"加了 %ld 个按钮。说明文字是 %@ %@，允许交互 %d；它的上级链：%@", (long)added, NSStringFromClass(label.class), HBTailFrameText(label), label.userInteractionEnabled, HBTailChain(label));
+#ifdef HB_TAIL_FILL_LOG
+    if (added) {
+        UIView *input = HBTailInputForLabel(label);
+        HBTailLog(@"现在能找到的输入框：%@ %@", input ? NSStringFromClass(input.class) : @"(没有)", input ? HBTailFrameText(input) : @"");
+    }
+#endif
+}
+
+// 弹窗刚弹出时视图还没就位，所以分几次找；从第二次起才认，给排版留一点时间。
+static void HBTailSearch(NSInteger attempt) {
+    @try {
+        for (UIWindow *window in HBTailWindows()) {
+            UIView *label = HBTailFindLabel(window);
+            if (label && CGRectGetWidth(label.bounds) > 0 && CGRectGetHeight(label.bounds) > 0) {
+                if (attempt < 1) break;
+                HBTailAddButtons(label);
+                gHBTailSearching = NO;
+                return;
+            }
+        }
+    } @catch (NSException *exception) {
+        HBTailLog(@"加「填入」按钮时出错 %s %s", exception.name.UTF8String, exception.reason.UTF8String);
+    }
+    if (attempt < 13) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            HBTailSearch(attempt + 1);
+        });
+    } else {
+        HBTailLog(@"两秒内没找到说明文字，没加按钮");
+        gHBTailSearching = NO;
+    }
+}
+
+static void HBTailShow(id alert, SEL selector) {
+    if (gHBTailOriginalShow) ((void (*)(id, SEL))gHBTailOriginalShow)(alert, selector);
+    NSString *title = objc_getAssociatedObject(alert, &kHBTailTitleKey);
+    if ([title isEqualToString:kHBTailAlertTitle] && !gHBTailSearching) {
+        HBTailLog(@"弹窗开始显示");
+        gHBTailSearching = YES;
+        HBTailSearch(0);
+    }
+}
+
+void HBTailFillInstall(void) {
+    Class cls = NSClassFromString(@"WCUIAlertView");
+    BOOL hooked = cls && HBTailHook(cls, @selector(initWithTitle:message:), (IMP)HBTailInit, &gHBTailOriginalInit)
+                  && HBTailHook(cls, @selector(show), (IMP)HBTailShow, &gHBTailOriginalShow);
+    NSLog(@"[MonkeyDev] HB tail fill: %d", hooked);
+    HBTailLog(@"已挂上 %d", hooked);
+}
