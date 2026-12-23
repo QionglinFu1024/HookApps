@@ -6,11 +6,11 @@
 //  message, markRecalled writes the notice into extraJSON. For text,
 //  read content directly from the WCDB entity and leave the host tip
 //  intact when no original is available. Recovered content is
-//  rendered by the host and a gray status line sits below
-//  the cell — for peer text and peer normal photos when kept (msgType 1/2),
-//  and for PEER flash photos in private chats always (msgType 9, where the
-//  line also carries the fetch state and action); the flash photos' in-image
-//  pink badge is gone. Group chats, box sessions and OWN
+//  rendered by the host and a pale-yellow status line (a small rounded
+//  pill) sits below the cell — for peer text and peer normal photos when
+//  kept (msgType 1/2), and for PEER flash photos in private chats always
+//  (msgType 9, where the line also carries the fetch state and action); the
+//  flash photos' in-image pink badge is gone. Group chats, box sessions and OWN
 //  recalls are left untouched (they keep the host's original
 //  "撤回了一条消息" tip). Because the database
 //  always stays in the recalled state, every reload, restart and offline
@@ -209,7 +209,8 @@ static const char kQingRecallMakeContentModelSymbolName[] = "_$s6QIMKit15QMessag
 static const char kQingRecallItemMetaSymbolName[] = "_$s6QIMKit12QMessageItemVMa";
 static const char kQingRecallModelMetaSymbolName[] = "_$s6QIMKit20QMessageContentModelOMa";
 static const char kQingRecallConfigureTransformerSymbolName[] = "_$s6QIMKit15QMessageServiceC27configureDisplayTransformeryyAA0B4ItemVAFcF";
-static const CGFloat kQingRecallFooterHeight = 17.0;
+// Reserved status-line height below the content: 18pt pill + 2pt bottom inset + 6pt gap above.
+static const CGFloat kQingRecallFooterHeight = 26.0;
 static const uintptr_t kQingRecallTargetOffset = 0xa0; // QMessageItem.targetMsgID.getter
 static char kQingRecallBadgeKey;
 static char kQingRecallBottomKey;
@@ -1192,7 +1193,7 @@ static CGFloat QingRecallHeight(id self, SEL cmd, UITableView *table, NSIndexPat
     }
     if (QingRecallDuplicateTip(item)) return 0;
     uint8_t type = item ? item[kQingRecallItemMsgTypeOffset] : 0;
-    BOOL footer = item && ((type == 1 || type == 2) && QingRecallGuardKeptContains(QingRecallDecodeString(item + kQingRecallItemIdOffset)) ||
+    BOOL footer = item && (((type == 1 || type == 2) && QingRecallGuardKeptContains(QingRecallDecodeString(item + kQingRecallItemIdOffset))) ||
                            (type == 9 && QingRecallPeerFlash(item)));
     CGFloat height = QingOrigRecallHeight ? QingOrigRecallHeight(self, cmd, table, path) : table.rowHeight;
     return footer && height > 0 ? height + kQingRecallFooterHeight : height;
@@ -1215,7 +1216,7 @@ static UIView *QingRecallSubview(UITableViewCell *cell, const char *name) {
     return [view isKindOfClass:UIView.class] && [view isDescendantOfView:cell.contentView] ? view : nil;
 }
 
-// Cells that carry the gray status line: the PEER text cell, the PEER
+// Cells that carry the status line: the PEER text cell, the PEER
 // normal-photo cell and the PEER flash-photo cell (all subclass
 // QMessageDetailBaseCell). All three PEER cells carry the same status line;
 // own-message cells must never match.
@@ -1299,18 +1300,35 @@ static void QingRecallPerformLineAction(NSString *msgId) {
     }
 }
 
-// Builds the status line: gray 11pt text, a small SF Symbol sitting on the
-// text's middle, and an optional trailing action in label color preceded by
-// " · ". Without a loadable symbol the attachment is skipped.
+// Status line palette: a pale yellow note that follows light / dark mode.
+static UIColor *QingRecallLineBackground(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return (traits.userInterfaceStyle == UIUserInterfaceStyleDark)
+            ? [UIColor colorWithRed:1.0 green:0.84 blue:0.12 alpha:0.20]
+            : [UIColor colorWithRed:1.0 green:0.965 blue:0.84 alpha:1.0];
+    }];
+}
+static UIColor *QingRecallLineForeground(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return (traits.userInterfaceStyle == UIUserInterfaceStyleDark)
+            ? [UIColor colorWithRed:0.93 green:0.85 blue:0.55 alpha:1.0]
+            : [UIColor colorWithRed:0.48 green:0.39 blue:0.12 alpha:1.0];
+    }];
+}
+
+// Builds the status line: 11pt text in the status-line foreground, a small SF
+// Symbol sitting on the text's middle, and an optional trailing action in
+// label color preceded by " · ". Without a loadable symbol the attachment is
+// skipped.
 static NSAttributedString *QingRecallLineText(NSString *symbol, NSString *text, NSString *actionText) {
     UIFont *font = [UIFont systemFontOfSize:11.0];
-    NSDictionary *base = @{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
+    NSDictionary *base = @{NSFontAttributeName: font, NSForegroundColorAttributeName: QingRecallLineForeground()};
     NSMutableAttributedString *line = [[NSMutableAttributedString alloc] init];
     UIImage *icon = symbol.length ? [UIImage systemImageNamed:symbol] : nil;
     if (icon) {
         icon = [icon imageWithConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10.0
                                                                                                      weight:UIImageSymbolWeightMedium]];
-        icon = [icon imageWithTintColor:UIColor.secondaryLabelColor renderingMode:UIImageRenderingModeAlwaysTemplate];
+        icon = [icon imageWithTintColor:QingRecallLineForeground() renderingMode:UIImageRenderingModeAlwaysTemplate];
         NSTextAttachment *attachment = [[NSTextAttachment alloc] init];
         attachment.image = icon;
         attachment.bounds = CGRectMake(0.0, (font.capHeight - icon.size.height) / 2.0, icon.size.width, icon.size.height);
@@ -1323,7 +1341,7 @@ static NSAttributedString *QingRecallLineText(NSString *symbol, NSString *text, 
     if (actionText.length) {
         [line appendAttributedString:[[NSAttributedString alloc] initWithString:@" · "
                                      attributes:@{NSFontAttributeName: font,
-                                                  NSForegroundColorAttributeName: UIColor.tertiaryLabelColor}]];
+                                                  NSForegroundColorAttributeName: [QingRecallLineForeground() colorWithAlphaComponent:0.55]}]];
         [line appendAttributedString:[[NSAttributedString alloc] initWithString:actionText
                                      attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium],
                                                   NSForegroundColorAttributeName: UIColor.labelColor}]];
@@ -1331,13 +1349,28 @@ static NSAttributedString *QingRecallLineText(NSString *symbol, NSString *text, 
     return line;
 }
 
-// The status line's label class. Its NAME is the marker the flash-photo
-// module uses to leave the line's own tap gesture alone
-// (QingFlashPhotoConvert.h is included earlier and looks it up by name).
+// The status line's label class: draws the pale-yellow pill (padding via text
+// insets, rounded background set by QingRecallGuardApplyBadge). Its NAME is
+// also the marker the flash-photo module uses to leave the line's own tap
+// gesture alone (QingFlashPhotoConvert.h is included earlier and looks it up
+// by name).
 @interface QingRecallLineLabel : UILabel
 @end
 
 @implementation QingRecallLineLabel
+// Text insets of the pill: 2pt above / below, 6pt left / right.
++ (UIEdgeInsets)textInsets {
+    return UIEdgeInsetsMake(2.0, 6.0, 2.0, 6.0);
+}
+- (CGRect)textRectForBounds:(CGRect)bounds limitedToNumberOfLines:(NSInteger)numberOfLines {
+    UIEdgeInsets insets = [QingRecallLineLabel textInsets];
+    CGRect rect = [super textRectForBounds:UIEdgeInsetsInsetRect(bounds, insets)
+                       limitedToNumberOfLines:numberOfLines];
+    return UIEdgeInsetsInsetRect(rect, UIEdgeInsetsMake(-insets.top, -insets.left, -insets.bottom, -insets.right));
+}
+- (void)drawTextInRect:(CGRect)rect {
+    [super drawTextInRect:UIEdgeInsetsInsetRect(rect, [QingRecallLineLabel textInsets])];
+}
 @end
 
 // Tiny tap target for the status line's action part (ObjC classes cannot be
@@ -1424,6 +1457,9 @@ static void QingRecallGuardApplyBadge(UITableViewCell *cell) {
     UIView *root = QingRecallSubview(cell, "rootView");
     UIView *avatar = QingRecallSubview(cell, "headerImgView");
     label = [[QingRecallLineLabel alloc] init];
+    label.backgroundColor = QingRecallLineBackground();
+    label.layer.cornerRadius = 4.0;
+    label.clipsToBounds = YES;
     label.text = kQingRecallBadgeText;
     label.font = [UIFont systemFontOfSize:11];
     label.textColor = UIColor.secondaryLabelColor;
@@ -1445,10 +1481,10 @@ static void QingRecallGuardApplyBadge(UITableViewCell *cell) {
     NSLayoutConstraint *left = avatar ? [label.leadingAnchor constraintEqualToAnchor:avatar.trailingAnchor constant:9]
                                      : [label.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:67];
     [NSLayoutConstraint activateConstraints:@[left,
-        [label.heightAnchor constraintEqualToConstant:14],
-        [label.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-3]]];
+        [label.heightAnchor constraintEqualToConstant:18],
+        [label.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-2]]];
     if (root && !objc_getAssociatedObject(label, &kQingRecallBottomKey)) {
-        NSLayoutConstraint *space = [label.topAnchor constraintGreaterThanOrEqualToAnchor:root.bottomAnchor constant:1];
+        NSLayoutConstraint *space = [label.topAnchor constraintGreaterThanOrEqualToAnchor:root.bottomAnchor constant:4];
         space.priority = 999;
         space.active = YES;
     }

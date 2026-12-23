@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- docs/harness/pill: Info.plist of the mock-cell simulator test app built by
+     run.sh (fixed bundle id com.qing.pilltest). The UIScene lifecycle below is
+     required: iOS refuses to launch an app without it (EXC_BREAKPOINT). -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+	<key>CFBundleExecutable</key><string>PillTest</string>
+	<key>CFBundleIdentifier</key><string>com.qing.pilltest</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>PillTest</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<key>MinimumOSVersion</key><string>15.0</string>
+	<key>UIDeviceFamily</key><array><integer>1</integer></array>
+	<key>UILaunchScreen</key><dict/>
+	<key>UIApplicationSceneManifest</key>
+<dict>
+	<key>UIApplicationSupportsMultipleScenes</key><false/>
+	<key>UISceneConfigurations</key>
+	<dict>
+		<key>UIWindowSceneSessionRoleApplication</key>
+		<array>
+			<dict>
+				<key>UISceneConfigurationName</key><string>Default Configuration</string>
+				<key>UISceneDelegateClassName</key><string>SceneDelegate</string>
+			</dict>
+		</array>
+	</dict>
+</dict>
+</dict>
+</plist>

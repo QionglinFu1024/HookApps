@@ -10,10 +10,12 @@
 //  archived through the capture module's generic fetch interface and the cell
 //  is repainted: a "转换中…" loading placeholder while the image is being
 //  fetched, then a plain image with the in-image badge hidden — the visible
-//  text moved to the unified gray status line below the cell
-//  (QingRecallGuardApplyBadge). Recalled flash photos
-//  show the local preview instead and retry through the capture module's
-//  recalled-preview overlay. Tapping the converted image shows the local copy
+//  text moved to the unified pale-yellow status line below the cell
+//  (QingRecallGuardApplyBadge). A recalled flash photo shows that same
+//  original once it is archived; only while the original is still being
+//  fetched, or after the fetch failed, does the cell show the blurred local
+//  preview and retry through the capture module's recalled-preview overlay.
+//  Tapping the converted image shows the local copy
 //  through the capture module's overlay.
 //
 //  Arrival fetch: the inbox monitor (QingIncomingPhotos.h, inside
@@ -161,7 +163,7 @@ static const NSInteger kQingFlashConvertMaxAttempts = 2;
 // kQingFlashConvertInstallRetryDelay apart, on the main queue.
 static const NSInteger kQingFlashConvertInstallAttempts = 5;
 static const NSTimeInterval kQingFlashConvertInstallRetryDelay = 2.0;
-// Stored on the hidden badge label only; the visible text lives in the gray
+// Stored on the hidden badge label only; the visible text lives in the
 // status line below the cell (QingRecallGuardApplyBadge).
 static NSString *const kQingFlashConvertedLabelText = @"闪照转化";
 // Loading placeholder text shown while the image is being fetched.
@@ -382,7 +384,7 @@ typedef NS_ENUM(NSInteger, QingFlashConvertedViewMode) {
 //   - loading: translucent dark placeholder with a white spinner and "转换中…"
 //     shown while the image is being fetched; no tap action;
 //   - image: aspect-fill copy of the archived image (the "闪照转化" badge
-//     stays hidden — it was replaced by the unified gray status line below
+//     stays hidden — it was replaced by the unified status line below
 //     the cell); tapping shows the local copy through the capture
 //     module's overlay. The same mode also carries recalled-photo previews:
 //     showRecalledPreview:badge:tappable:msgID: swaps in the local preview and
@@ -441,7 +443,7 @@ typedef NS_ENUM(NSInteger, QingFlashConvertedViewMode) {
         _badgeLabel.layer.cornerRadius = 4.0;
         _badgeLabel.clipsToBounds = YES;
         [self addSubview:_badgeLabel];
-        // The in-image badge was replaced by the unified gray status line below
+        // The in-image badge was replaced by the unified status line below
         // the cell (QingRecallGuardApplyBadge); the label is kept only so the
         // existing layout/state code stays untouched.
         _badgeLabel.hidden = YES;
@@ -485,7 +487,7 @@ typedef NS_ENUM(NSInteger, QingFlashConvertedViewMode) {
 }
 
 // Image state: clear backdrop over the host cell, aspect-fill local copy, the
-// "闪照转化" badge stays hidden (replaced by the unified gray status line
+// "闪照转化" badge stays hidden (replaced by the unified status line
 // below the cell), tap gesture on.
 - (void)showImage:(UIImage *)image filePath:(NSString *)filePath cornerRadius:(CGFloat)cornerRadius {
     self.userInteractionEnabled = YES;
@@ -1249,22 +1251,14 @@ static void QingFlashConvertApplyLook(UITableViewCell *cell) {
                 QingFlashConvertLog(@"converted look applied msg=%@", msgId);
             }
             [overlay showImage:entry.image filePath:entry.filePath cornerRadius:contentImageView.layer.cornerRadius];
-            if (recalled) {
-                if (!entry.preview) {
-                    CGFloat side = MAX(entry.image.size.width, entry.image.size.height);
-                    CGFloat ratio = side > 0 ? MIN(1.0, 240.0 / side) : 1;
-                    CGSize size = CGSizeMake(MAX(1, round(entry.image.size.width * ratio)),
-                                             MAX(1, round(entry.image.size.height * ratio)));
-                    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-                    format.scale = 1;
-                    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-                    entry.preview = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-                        (void)context;
-                        [entry.image drawInRect:(CGRect){CGPointZero, size}];
-                    }];
-                }
-                [overlay showRecalledPreview:entry.preview badge:@"已拦截撤回 · 查看原图" tappable:YES msgID:msgId];
-            }
+            // Ready means the cell shows the ORIGINAL set by showImage: above.
+            // The old recalled branch swapped in entry.preview here, but the
+            // non-Ready recalled branch fills that field with the blurred
+            // thumbHash preview (QingPhotoPreview), so entries rebuilt from
+            // disk after an app restart (Restoring -> Ready) showed the blurry
+            // preview instead of the archived original. The unified status
+            // line below the cell carries the "已拦截撤回" indication
+            // now — nothing is swapped in.
             overlay.frame = contentImageView.frame;
             [contentImageView.superview bringSubviewToFront:overlay];
             QingFlashConvertSetCellGesturesEnabled(cell, NO, 0);
@@ -1274,7 +1268,7 @@ static void QingFlashConvertApplyLook(UITableViewCell *cell) {
 }
 
 // Hook body for the added -layoutSubviews override: original first, then the
-// conversion look and the unified gray status line (QingRecallGuardApplyBadge
+// conversion look and the unified status line (QingRecallGuardApplyBadge
 // re-derives its text/action from the flash entry's current state on every
 // layout pass), exceptions contained.
 static void QingHookFlashCellLayoutSubviews(id self, SEL _cmd) {
